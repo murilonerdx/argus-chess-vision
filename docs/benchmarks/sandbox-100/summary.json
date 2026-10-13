@@ -1,0 +1,53 @@
+{
+  "environment": {
+    "timestamp": "2026-10-13T21:57:10+0000",
+    "platform": "Linux-6.18.44-fc-v114-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "cpu": "x86_64",
+    "logical_cpus": 4,
+    "ram_gb": 15.7,
+    "onnxruntime": "1.31.0",
+    "opencv": "4.14.0",
+    "python_chess": "1.11.2",
+    "numpy": "2.5.4",
+    "pyside6": "6.10.3"
+  },
+  "games_requested": 100,
+  "games_played": 100,
+  "games_completed": 100,
+  "results": {
+    "1-0": 50,
+    "0-1": 50,
+    "1/2-1/2": 0,
+    "*": 0
+  },
+  "agent_results": {
+    "wins": 100,
+    "draws": 0
+  },
+  "plies_total": 6350,
+  "agent_moves_total": 3200,
+  "verified_agent_moves": 3100,
+  "illegal_or_failed_executions": 0,
+  "sandbox_rejected_actions": 0,
+  "incidents": {},
+  "errors": [],
+  "decision_ms": {
+    "n": 6342,
+    "mean": 85.83405896357606,
+    "p50": 99.29524750003793,
+    "p95": 103.27385865002725,
+    "p99": 133.69549717996733,
+    "max": 721.9190129999333
+  },
+  "recognition_ms": {
+    "n": 6450,
+    "mean": 12.152732967287099,
+    "p50": 11.426714000094762,
+    "p95": 16.19264660007502,
+    "p99": 22.85519698996498,
+    "max": 57.51027599990266
+  },
+  "wall_clock_s": 1008.2,
+  "method": "agente observa pixels renderizados (CallableCapture 30 FPS, 2 frames estáveis), CNN ONNX, reconciliação legal, Stockfish 50 ms/lance MultiPV 1, cliques sintéticos no modelo do laboratório; adversário Stockfish skill 3 / 20 ms; cores alternadas; limite 160 meios-lances (=partida 'completed' por limite)"
+}

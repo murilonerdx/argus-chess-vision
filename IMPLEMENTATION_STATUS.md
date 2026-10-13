@@ -56,11 +56,11 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: unitários, integração e E2E (offscreen) — todos passando (ver contagem no commit/CI).
+* `pytest`: 95 testes (unitários, integração, E2E offscreen, desempenho) — todos passando.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.
-* `scripts/sandbox_loop.py --games 100` — ver `docs/benchmarks.md`.
+* `scripts/sandbox_loop.py --games 100` — 100/100 partidas concluídas, 0 lances ilegais, 0 incidentes (`docs/benchmarks.md`).
 
 ## Pendente por falta de desktop Windows (como reproduzir)
 
@@ -77,6 +77,11 @@ Verificar: escalas 100/125/150/200%, monitor secundário à esquerda/acima (orig
 seleção que cruza monitores (deve ser recusada com mensagem), atalho global, DXcam vs MSS.
 
 ## Problemas conhecidos / limitações honestas
+
+* **Falha intermitente não identificada:** 1 execução completa da suíte (de ~22 nesta sessão)
+  terminou com "1 failed, 97 passed"; a saída foi truncada e o teste não foi identificado. Não
+  reproduziu em 21 execuções seguintes (completas e focadas nos testes sensíveis a tempo). Se
+  ocorrer no CI, o `-ra` do pytest nomeará o teste — investigar antes de marcar como estável.
 
 * A CNN classifica casa a casa; um oclusor que cubra a casa inteira de forma uniforme e
   idêntica ao fundo seria indistinguível — a reconciliação legal impede ações nesse caso.
