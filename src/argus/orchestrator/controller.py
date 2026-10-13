@@ -1,0 +1,656 @@
+"""``SessionController``: orquestra captura -> portão de mudança -> reconhecimento -> rastreamento
+-> Stockfish -> (somente laboratório) execução -> verificação.
+
+Threads:
+* captura (do provedor) produz frames num ring buffer de 2;
+* orquestrador (``argus-orchestrator``) consome SEMPRE o frame mais novo, processa
+  comandos e resultados do motor numa fila própria — um único dono do estado;
+* motor (``AnalysisService``) em processo separado, cancelável.
+
+Toda API pública é idempotente e pode ser chamada de qualquer thread (inclusive da UI).
+``stop()`` funciona mesmo durante inferência ou cálculo do motor: desarma o executor,
+cancela a análise e encerra a captura sem esperar o fim do trabalho em andamento.
+"""
+
+from __future__ import annotations
+
+import enum
+import logging
+import queue
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import chess
+
+from argus.capture.base import ThreadedCapture
+from argus.capture.change_detector import GateDecision, StabilityGate
+from argus.chess.analysis import PROFILES, AnalysisProfile
+from argus.chess.fen import START_PLACEMENT, FenMetadata
+from argus.chess.game_tracker import GameTracker, SyncStatus, TrackerEvent
+from argus.chess.stockfish_client import AnalysisService, StockfishClient
+from argus.domain.types import (
+    AppState,
+    BoardCorners,
+    BoardObservation,
+    CapturedFrame,
+    ChessPosition,
+    EngineAnalysis,
+    Orientation,
+    Region,
+)
+from argus.execution.base import ActionExecutor, ExecutionRequest, ExecutionStatus
+from argus.execution.no_op import NoOpExecutor
+from argus.observability.metrics import ResourceMonitor, RollingStats
+from argus.orchestrator.event_bus import ControllerListener, ListenerFanout, MetricsSnapshot
+from argus.orchestrator.state_machine import StateMachine
+from argus.vision.recognizer import BoardRecognizer
+
+log = logging.getLogger(__name__)
+
+
+class SessionMode(enum.StrEnum):
+    OBSERVE = "observe"  # análise apenas (padrão; qualquer fonte autorizada pelo usuário)
+    SANDBOX_AUTOPLAY = "sandbox-autoplay"  # somente com alvo do laboratório local
+
+
+@dataclass
+class ControllerConfig:
+    stable_frames: int = 3
+    change_threshold: float = 6.0
+    profile: AnalysisProfile = field(default_factory=lambda: PROFILES["instantaneo"])
+    verify_timeout_s: float = 6.0
+    lost_grid_after: int = 3  # observações ruins seguidas antes de re-detectar
+    min_grid_mean_confidence: float = 0.6
+    orientation_lock_confidence: float = 0.75
+    preview_every_n: int = 1
+    record_dir: Path | None = None  # gravação opt-in de frames estáveis
+
+
+@dataclass
+class _Pending:
+    move: chess.Move
+    position_id: str
+    deadline: float
+    t0: float
+
+
+class SessionController:
+    def __init__(
+        self,
+        recognizer: BoardRecognizer,
+        engine: StockfishClient | None = None,
+        executor: ActionExecutor | None = None,
+        config: ControllerConfig | None = None,
+    ) -> None:
+        self.recognizer = recognizer
+        self.engine = engine
+        self.executor: ActionExecutor = executor or NoOpExecutor()
+        self.config = config or ControllerConfig()
+        self.events = ListenerFanout()
+        self.sm = StateMachine(self._on_state_change)
+        self.tracker = GameTracker()
+        self.gate = StabilityGate(self.config.stable_frames, self.config.change_threshold)
+        self.mode = SessionMode.OBSERVE
+        self.agent_color: chess.Color = chess.WHITE
+        self.capture: ThreadedCapture | None = None
+        self.corners: BoardCorners | None = None
+        self.orientation: Orientation | None = None  # None = automática até travar
+        self._commands: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._stop_evt = threading.Event()
+        self._paused = threading.Event()
+        self._analysis_service: AnalysisService | None = None
+        self._last_obs: BoardObservation | None = None
+        self._last_analysis: EngineAnalysis | None = None
+        self._analysed_ids: set[str] = set()
+        self._pending: _Pending | None = None
+        self._bad_grid = 0
+        self._metadata_requested_for: str | None = None
+        self._stable_t0: float | None = None
+        self._frames_seen = 0
+        self.incidents: Counter[str] = Counter()
+        self.stats = {
+            k: RollingStats(200) for k in ("recognition", "inference", "reconcile", "engine", "decision", "execute")
+        }
+        self.recognitions = 0
+        self.verified_moves = 0
+        self._resources: ResourceMonitor | None = None
+        self._last_metrics = 0.0
+        self.analysis_history: dict[int, EngineAnalysis] = {}  # ply -> análise final (para PGN)
+        self.finished_games: list[chess.Board] = []
+
+    # ================================================================ API pública
+    def add_listener(self, listener: ControllerListener) -> None:
+        self.events.add(listener)
+
+    @property
+    def state(self) -> AppState:
+        return self.sm.state
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def select_region(self, region: Region) -> None:
+        """Troca a região capturada; força nova calibração da grade."""
+        if self.capture is not None:
+            self.capture.set_region(region)
+        self._commands.put(("recalibrate", None))
+
+    def update_calibration(
+        self, corners: BoardCorners | None = None, orientation: Orientation | None = None, auto_orientation: bool = False
+    ) -> None:
+        self._commands.put(("calibration", (corners, orientation, auto_orientation)))
+
+    def set_initial_position(self, placement: str, meta: FenMetadata) -> None:
+        """Resposta do usuário ao pedido de metadados (lado da vez, roque, en passant)."""
+        self._commands.put(("initial", (placement, meta)))
+
+    def reset_to_start_position(self) -> None:
+        self._commands.put(("initial", (START_PLACEMENT, None)))
+
+    def set_profile(self, profile: AnalysisProfile) -> None:
+        self.config.profile = profile
+        if self._analysis_service is not None:
+            self._analysis_service.profile = profile
+
+    def start(
+        self,
+        capture: ThreadedCapture,
+        mode: SessionMode = SessionMode.OBSERVE,
+        agent_color: chess.Color = chess.WHITE,
+        corners: BoardCorners | None = None,
+        orientation: Orientation | None = None,
+    ) -> None:
+        if self.running:
+            raise RuntimeError("Sessão já em execução; chame stop() antes")
+        if mode == SessionMode.SANDBOX_AUTOPLAY and self.executor.name != "local-sandbox":
+            raise PermissionError("Autoplay exige o executor do laboratório local")
+        self.mode = mode
+        self.agent_color = agent_color
+        self.capture = capture
+        self.corners = corners
+        self.orientation = orientation
+        self.gate = StabilityGate(self.config.stable_frames, self.config.change_threshold)
+        self.gate.corners = corners
+        self.tracker = GameTracker()
+        self._pending = None
+        self._analysed_ids.clear()
+        self._metadata_requested_for = None
+        self._stop_evt.clear()
+        self._paused.clear()
+        self._drain_commands()
+        if self.sm.state == AppState.ERROR:
+            self.sm.to(AppState.IDLE, "reinício")
+        if self.sm.state == AppState.STOPPED:
+            self.sm.to(AppState.IDLE, "reinício")
+        if self.engine is not None:
+            self._analysis_service = AnalysisService(self.engine, self._on_engine_result, self.config.profile)
+            self._analysis_service.start()
+        self._arm_executor(mode == SessionMode.SANDBOX_AUTOPLAY)
+        capture.start()
+        try:
+            self._resources = ResourceMonitor()
+        except Exception:
+            self._resources = None
+        self.sm.to(AppState.CALIBRATING if corners is None else AppState.WATCHING, "início")
+        self._thread = threading.Thread(target=self._run, name="argus-orchestrator", daemon=True)
+        self._thread.start()
+
+    def pause(self) -> None:
+        if not self.running or self._paused.is_set():
+            return
+        self._paused.set()
+        self._arm_executor(False)
+        if self._analysis_service is not None:
+            self._analysis_service.set_paused(True)
+        self._pending = None
+        self.sm.try_to(AppState.PAUSED, "pausa do usuário")
+
+    def resume(self) -> None:
+        if not self.running or not self._paused.is_set():
+            return
+        self._paused.clear()
+        if self._analysis_service is not None:
+            self._analysis_service.set_paused(False)
+        self.gate.force_recognition()
+        self._analysed_ids.clear()
+        self._arm_executor(self.mode == SessionMode.SANDBOX_AUTOPLAY)
+        self.sm.try_to(AppState.CALIBRATING if self.corners is None else AppState.WATCHING, "retomada")
+        self._commands.put(("wake", None))
+
+    def stop(self, timeout: float = 1.5) -> None:
+        """Interrupção imediata e idempotente."""
+        self._stop_evt.set()
+        self._arm_executor(False)
+        try:
+            self.executor.cancel()
+        except Exception:
+            log.exception("cancel do executor falhou")
+        if self._analysis_service is not None:
+            self._analysis_service.stop(timeout=timeout)
+            self._analysis_service = None
+        if self.capture is not None:
+            self.capture.stop(timeout=timeout)
+        self._commands.put(("wake", None))
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout)
+        self._thread = None
+        self._pending = None
+        self.sm.try_to(AppState.STOPPED, "parada")
+
+    # ============================================================ thread principal
+    def _run(self) -> None:
+        try:
+            while not self._stop_evt.is_set():
+                self._process_commands()
+                if self._paused.is_set():
+                    self._wait_command(0.1)
+                    continue
+                self._check_verification_timeout()
+                cap = self.capture
+                if cap is None:
+                    break
+                frame = cap.get_frame(timeout=0.05)
+                if frame is None:
+                    if not cap.running and not self._stop_evt.is_set():
+                        self._fail("captura encerrada: " + (cap.get_metrics().last_error or "fim da fonte"))
+                        break
+                    self._maybe_metrics()
+                    continue
+                self._handle_frame(frame)
+                self._maybe_metrics()
+        except Exception as exc:
+            log.exception("Falha no orquestrador")
+            self._fail(f"erro interno: {type(exc).__name__}: {exc}")
+
+    def _wait_command(self, timeout: float) -> None:
+        try:
+            cmd = self._commands.get(timeout=timeout)
+        except queue.Empty:
+            return
+        self._commands.put(cmd)
+
+    def _drain_commands(self) -> None:
+        while True:
+            try:
+                self._commands.get_nowait()
+            except queue.Empty:
+                return
+
+    def _process_commands(self) -> None:
+        while True:
+            try:
+                name, payload = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._apply_command(name, payload)
+            except Exception as exc:
+                log.exception("Comando %s falhou", name)
+                self.events.on_message("error", f"Comando {name} falhou: {exc}")
+
+    def _apply_command(self, name: str, payload: object) -> None:
+        if name == "wake":
+            return
+        if name == "recalibrate":
+            self.corners = None
+            self.orientation = None
+            self.gate.corners = None
+            self.gate.reset()
+            self.sm.try_to(AppState.CALIBRATING, "nova região")
+        elif name == "calibration":
+            corners, orientation, auto = payload  # type: ignore[misc]
+            if corners is not None:
+                self.corners = corners
+                self.gate.corners = corners
+            if orientation is not None or auto:
+                self.orientation = orientation
+                if self.tracker.status != SyncStatus.UNSYNCED:
+                    self.tracker = GameTracker()  # orientação mudou: estado precisa ser refeito
+                    self._metadata_requested_for = None
+            self.gate.reset()
+            self.gate.force_recognition()
+        elif name == "initial":
+            placement, meta = payload  # type: ignore[misc]
+            if meta is None:
+                pos = self.tracker.reset_to_start()
+            else:
+                pos = self.tracker.reset_from_placement(placement, meta)
+            self._metadata_requested_for = None
+            self.analysis_history.clear()
+            self._on_new_position(pos, None)
+        elif name == "engine_result":
+            assert isinstance(payload, EngineAnalysis)
+            self._handle_final_analysis(payload)
+
+    # ============================================================== frames
+    def _handle_frame(self, frame: CapturedFrame) -> None:
+        self._frames_seen += 1
+        if self._frames_seen % max(1, self.config.preview_every_n) == 0:
+            self.events.on_frame(frame)
+        gate = self.gate.feed(frame.rgb)
+        if gate.decision == GateDecision.CHANGING:
+            if self._stable_t0 is None:
+                self._stable_t0 = time.perf_counter()
+            return
+        if gate.decision == GateDecision.IDLE:
+            self._stable_t0 = None
+            return
+        t_stable = time.perf_counter()
+        self._stable_t0 = None
+        if self.config.record_dir is not None:
+            self._record(frame)
+        if self.corners is None:
+            self._calibrate(frame)
+            if self.corners is None:
+                return
+        self.sm.try_to(AppState.RECOGNIZING, "frame estável")
+        obs = self.recognizer.observe(frame.rgb, frame.frame_id, self.corners, self.orientation)
+        if obs is None:
+            return
+        self.recognitions += 1
+        timings = dict(obs.timings_ms)
+        self.stats["recognition"].add(timings.get("total_ms", 0.0))
+        self.stats["inference"].add(timings.get("inference_ms", 0.0))
+        self._last_obs = obs
+        self.events.on_observation(obs)
+        if not self._grid_ok(obs, frame):
+            return
+        self._maybe_lock_orientation(obs)
+        self._sync(obs, t_stable)
+
+    def _calibrate(self, frame: CapturedFrame) -> None:
+        self.sm.try_to(AppState.CALIBRATING, "localizando tabuleiro")
+        from argus.vision.grid import rgb_to_gray
+
+        det = self.recognizer.detect(rgb_to_gray(frame.rgb))
+        if det is None or not det.plausible or det.min_confidence < 0.5:
+            self.incidents["calibration_failed"] += 1
+            self.events.on_message("warning", "Tabuleiro não encontrado na região; ajuste a seleção")
+            self.gate.force_recognition()
+            return
+        self.corners = det.corners
+        self.gate.corners = det.corners
+        self.gate.reset()
+        self.gate.force_recognition()
+        self.events.on_message(
+            "info",
+            "Grade 8x8 encontrada em "
+            f"({det.corners.x0:.0f},{det.corners.y0:.0f})-({det.corners.x1:.0f},{det.corners.y1:.0f}), "
+            f"confiança média {det.mean_confidence:.2f}",
+        )
+        self.sm.try_to(AppState.WATCHING, "calibrado")
+
+    def _grid_ok(self, obs: BoardObservation, frame: CapturedFrame) -> bool:
+        plausible = not any("rei" in w for w in obs.warnings)
+        if obs.mean_confidence >= self.config.min_grid_mean_confidence and plausible:
+            if self._bad_grid >= self.config.lost_grid_after:
+                self.events.on_message("info", "Tabuleiro reencontrado")
+                self.sm.try_to(AppState.WATCHING, "grade recuperada")
+            self._bad_grid = 0
+            return True
+        self._bad_grid += 1
+        self.incidents["bad_observation"] += 1
+        if self._bad_grid >= self.config.lost_grid_after:
+            self.incidents["grid_lost"] += 1
+            self._arm_executor(False)
+            self._pending = None
+            self.corners = None
+            self.gate.corners = None
+            self.sm.try_to(AppState.ERROR, "tabuleiro perdido; tentando recalibrar")
+            self.events.on_message("error", "Tabuleiro perdido ou ocluído — sugestões suspensas; recalibrando")
+            self._calibrate(frame)
+        else:
+            self.gate.force_recognition()
+        return False
+
+    def _maybe_lock_orientation(self, obs: BoardObservation) -> None:
+        if self.orientation is None and obs.orientation_confidence >= self.config.orientation_lock_confidence:
+            self.orientation = obs.orientation
+            self.events.on_message(
+                "info",
+                f"Orientação travada: {'Brancas' if obs.orientation == Orientation.WHITE_BOTTOM else 'Pretas'} "
+                f"embaixo (confiança {obs.orientation_confidence:.2f}); corrija se necessário",
+            )
+
+    def _sync(self, obs: BoardObservation, t_stable: float) -> None:
+        self.sm.try_to(AppState.SYNCING, "reconciliando")
+        if self.tracker.status == SyncStatus.UNSYNCED:
+            if obs.raw_piece_placement == START_PLACEMENT and obs.reliable and self.orientation is not None:
+                pos = self.tracker.reset_to_start()
+                self.events.on_message("info", "Posição inicial reconhecida: estado completo verificado")
+                self._on_new_position(pos, t_stable)
+            else:
+                if self._metadata_requested_for != obs.raw_piece_placement:
+                    self._metadata_requested_for = obs.raw_piece_placement
+                    self.events.on_needs_metadata(obs)
+                self.sm.try_to(AppState.WATCHING, "aguardando metadados")
+            return
+        current_board = self.tracker.board
+        if (
+            obs.raw_piece_placement == START_PLACEMENT
+            and obs.reliable
+            and current_board is not None
+            and current_board.board_fen() != START_PLACEMENT
+        ):
+            # Nenhuma sequência legal volta à posição inicial: é uma nova partida.
+            self.finished_games.append(current_board)
+            self.analysis_history.clear()
+            pos = self.tracker.reset_to_start()
+            self._pending = None
+            self.events.on_message("info", "Nova partida detectada (posição inicial)")
+            self._on_new_position(pos, t_stable)
+            return
+        t0 = time.perf_counter()
+        ev = self.tracker.update(obs)
+        self.stats["reconcile"].add((time.perf_counter() - t0) * 1000)
+        self.events.on_tracker(ev)
+        if ev.status == SyncStatus.LOST:
+            self.incidents["desync"] += 1
+            self._arm_executor(False)
+            self._pending = None
+            self.sm.try_to(AppState.ERROR, ev.message)
+            self.events.on_message("error", ev.message)
+            return
+        if ev.status == SyncStatus.UNCERTAIN:
+            self.incidents["uncertain"] += 1
+            self.gate.force_recognition()
+            self.sm.try_to(AppState.WATCHING, "observação incerta")
+            return
+        if self.sm.state == AppState.ERROR:
+            self._arm_executor(self.mode == SessionMode.SANDBOX_AUTOPLAY and not self._paused.is_set())
+        if ev.new_moves_uci:
+            self._verify_pending(ev)
+            assert ev.position is not None
+            self._on_new_position(ev.position, t_stable)
+        else:
+            pos = ev.position
+            if pos is not None and pos.position_id not in self._analysed_ids:
+                self._on_new_position(pos, t_stable)
+            else:
+                self.sm.try_to(AppState.WATCHING, "sem mudança")
+
+    # ============================================================ motor
+    def _on_new_position(self, pos: ChessPosition, t_stable: float | None) -> None:
+        self.events.on_position(pos)
+        board = self.tracker.board
+        if board is None:
+            return
+        if board.is_game_over(claim_draw=False):
+            self.sm.try_to(AppState.WATCHING, "partida encerrada")
+            self.events.on_message("info", f"Partida encerrada: {board.result(claim_draw=True)}")
+            return
+        if self._analysis_service is None:
+            self.sm.try_to(AppState.WATCHING, "sem motor")
+            return
+        self._analysed_ids.add(pos.position_id)
+        self._decision_t0 = t_stable if t_stable is not None else time.perf_counter()
+        self._analysis_service.submit(pos.position_id, board)
+        self.sm.try_to(AppState.THINKING, "analisando")
+
+    def _on_engine_result(self, analysis: EngineAnalysis) -> None:
+        """Chamado na thread do motor: parciais vão direto à UI; finais passam pelo orquestrador."""
+        current = self.tracker.position()
+        if current is None or analysis.position_id != current.position_id:
+            return  # análise obsoleta
+        self.events.on_analysis(analysis)
+        if analysis.complete:
+            self._commands.put(("engine_result", analysis))
+
+    def _handle_final_analysis(self, analysis: EngineAnalysis) -> None:
+        current = self.tracker.position()
+        if current is None or analysis.position_id != current.position_id or self._paused.is_set():
+            return
+        self._last_analysis = analysis
+        self.stats["engine"].add(analysis.time_ms)
+        t0 = getattr(self, "_decision_t0", None)
+        if t0 is not None:
+            self.stats["decision"].add((time.perf_counter() - t0) * 1000)
+        board = self.tracker.board
+        if board is not None:
+            self.analysis_history[len(board.move_stack)] = analysis
+        if analysis.best_move_uci is None:
+            self.sm.try_to(AppState.WATCHING, "sem lance")
+            return
+        self.sm.try_to(AppState.PROPOSING, f"melhor lance {analysis.best_move_uci}")
+        if self.mode == SessionMode.SANDBOX_AUTOPLAY and board is not None and board.turn == self.agent_color:
+            self._execute(analysis, current)
+        else:
+            self.sm.try_to(AppState.WATCHING, "aguardando próximo lance")
+
+    # ======================================================== execução local
+    def _arm_executor(self, armed: bool) -> None:
+        guard = getattr(self.executor, "guard", None)
+        if guard is None:
+            return
+        if armed:
+            reset = getattr(self.executor, "reset_cancel", None)
+            if reset:
+                reset()
+            guard.arm()
+        else:
+            guard.disarm()
+
+    def _execute(self, analysis: EngineAnalysis, current: ChessPosition) -> None:
+        if self._pending is not None:
+            return
+        obs = self._last_obs
+        move = chess.Move.from_uci(analysis.best_move_uci or "0000")
+        request = ExecutionRequest(
+            move=move,
+            position_id=current.position_id,
+            fen=current.fen,
+            observation_confidence=obs.confidence if obs is not None else 0.0,
+            agent_color=self.agent_color,
+        )
+        if hasattr(self.executor, "metadata_verified"):
+            self.executor.metadata_verified = current.metadata_verified
+        self.sm.try_to(AppState.EXECUTING_LOCAL, f"executando {move.uci()}")
+        t0 = time.perf_counter()
+        latest = self.tracker.position()
+        result = self.executor.execute(request, latest.position_id if latest else None)
+        self.stats["execute"].add((time.perf_counter() - t0) * 1000)
+        self.events.on_execution(result)
+        if result.status == ExecutionStatus.EXECUTED:
+            self._pending = _Pending(move, current.position_id, time.monotonic() + self.config.verify_timeout_s, t0)
+            self.sm.try_to(AppState.VERIFYING, f"aguardando confirmação visual de {move.uci()}")
+        elif result.status == ExecutionStatus.ALREADY_EXECUTED:
+            self.sm.try_to(AppState.VERIFYING, "lance já executado; aguardando tela")
+        else:
+            self.incidents[f"execution_{result.status.value}"] += 1
+            self.events.on_message("warning", f"Execução {result.status.value}: {'; '.join(result.reasons)}")
+            self.sm.try_to(AppState.WATCHING, "execução bloqueada")
+
+    def _verify_pending(self, ev: TrackerEvent) -> None:
+        p = self._pending
+        if p is None:
+            return
+        if ev.new_moves_uci and ev.new_moves_uci[0] == p.move.uci():
+            self.verified_moves += 1
+            self.events.on_message(
+                "info", f"Lance {p.move.uci()} confirmado na tela em {(time.perf_counter() - p.t0) * 1000:.0f} ms"
+            )
+            self._pending = None
+            return
+        self.incidents["verification_mismatch"] += 1
+        self._pending = None
+        self._arm_executor(False)
+        self.sm.try_to(AppState.ERROR, "transição inesperada após execução")
+        self.events.on_message(
+            "error", f"Esperado {p.move.uci()}, tela mostrou {ev.new_moves_uci}; autoplay desarmado"
+        )
+
+    def _check_verification_timeout(self) -> None:
+        p = self._pending
+        if p is not None and time.monotonic() > p.deadline:
+            self.incidents["verification_timeout"] += 1
+            self._pending = None
+            self._arm_executor(False)
+            self.sm.try_to(AppState.ERROR, "lance não confirmado visualmente")
+            self.events.on_message(
+                "error", f"Lance {p.move.uci()} não apareceu na tela em {self.config.verify_timeout_s:.0f}s; autoplay desarmado"
+            )
+
+    # ======================================================== utilidades
+    def _fail(self, reason: str) -> None:
+        self.incidents["fatal"] += 1
+        self._arm_executor(False)
+        self.sm.try_to(AppState.ERROR, reason)
+        self.events.on_message("error", reason)
+
+    def _on_state_change(self, old: AppState, new: AppState, reason: str) -> None:
+        self.events.on_state(old, new, reason)
+
+    def _record(self, frame: CapturedFrame) -> None:
+        import cv2
+
+        assert self.config.record_dir is not None
+        self.config.record_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config.record_dir / f"frame_{frame.frame_id:07d}.png"
+        cv2.imwrite(str(path), frame.rgb[:, :, ::-1])
+
+    def metrics(self) -> MetricsSnapshot:
+        cap = self.capture.get_metrics() if self.capture is not None else None
+        res = self._resources.sample() if self._resources is not None else None
+        return MetricsSnapshot(
+            capture_fps=cap.fps if cap else 0.0,
+            target_fps=cap.target_fps if cap else 0.0,
+            capture_ms_p50=cap.capture_ms_p50 if cap else 0.0,
+            capture_ms_p95=cap.capture_ms_p95 if cap else 0.0,
+            frames_captured=cap.frames_captured if cap else 0,
+            frames_dropped=cap.frames_dropped if cap else 0,
+            recognitions=self.recognitions,
+            recognition_ms_p50=self.stats["recognition"].percentile(50),
+            recognition_ms_p95=self.stats["recognition"].percentile(95),
+            inference_ms_p50=self.stats["inference"].percentile(50),
+            reconcile_ms_p50=self.stats["reconcile"].percentile(50),
+            engine_ms_p50=self.stats["engine"].percentile(50),
+            decision_ms_p50=self.stats["decision"].percentile(50),
+            cpu_percent=res.cpu_percent if res else 0.0,
+            rss_mb=res.rss_mb if res else 0.0,
+            backend=cap.backend if cap else "",
+            errors=cap.errors if cap else 0,
+            incidents=dict(self.incidents),
+        )
+
+    def _maybe_metrics(self) -> None:
+        now = time.monotonic()
+        if now - self._last_metrics >= 1.0:
+            self._last_metrics = now
+            try:
+                self.events.on_metrics(self.metrics())
+            except Exception:
+                log.debug("métricas falharam", exc_info=True)
+
+    @property
+    def last_analysis(self) -> EngineAnalysis | None:
+        return self._last_analysis
+
+    @property
+    def last_observation(self) -> BoardObservation | None:
+        return self._last_obs

@@ -1,0 +1,340 @@
+"""Laboratório local: tabuleiro próprio + adversário Stockfish + agente autônomo por VISÃO.
+
+Único lugar do aplicativo onde a execução automática é habilitada. O agente observa os
+pixels do tabuleiro (captura de tela da região do widget ou renderização interna),
+decide com o Stockfish e clica (eventos sintéticos) apenas neste widget.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+
+import chess
+import chess.pgn
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from argus.capture.factory import start_with_fallback
+from argus.capture.monitors import list_monitors
+from argus.capture.replay_provider import CallableCapture
+from argus.domain.types import Orientation, Region
+from argus.execution.coordinate_transform import build_mapping
+from argus.execution.local_sandbox import LocalSandboxExecutor
+from argus.orchestrator.controller import SessionMode
+from argus.sandbox.game import SandboxBoardModel, SandboxGame
+from argus.sandbox.opponent import StockfishOpponent
+from argus.sandbox.render import THEMES, render_board_rgb
+from argus.ui.components.chess_board_widget import ChessBoardWidget
+from argus.ui.components.common import StartStopControl, StatusChip
+from argus.ui.sandbox_target import QtSandboxTarget
+from argus.ui.session_manager import SessionManager
+
+log = logging.getLogger(__name__)
+CAPTURE_MARGIN = 16
+
+
+class SandboxPage(QWidget):
+    def __init__(self, sessions: SessionManager, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.sessions = sessions
+        self.settings = sessions.services.settings
+        agent_color = chess.WHITE if self.settings.sandbox_agent_color == "white" else chess.BLACK
+        self.game = SandboxGame(agent_color)
+        self.model = SandboxBoardModel(self.game)
+        self.opponent: StockfishOpponent | None = None
+        self.agent_running = False
+        root = QHBoxLayout(self)
+
+        left = QVBoxLayout()
+        head = QHBoxLayout()
+        title = QLabel("Laboratório local")
+        title.setObjectName("Title")
+        head.addWidget(title)
+        self.chip = StatusChip()
+        head.addWidget(self.chip)
+        head.addStretch(1)
+        left.addLayout(head)
+        note = QLabel(
+            "Tabuleiro próprio do ARGUS. O autoplay só existe aqui: o agente enxerga os pixels deste "
+            "tabuleiro e clica apenas nele (eventos sintéticos; seu mouse não é movido)."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        left.addWidget(note)
+        self.board = ChessBoardWidget(theme=self.settings.sandbox_theme)
+        self.board.set_model(self.model)
+        self.board.moveMade.connect(self._refresh)
+        left.addWidget(self.board, 1)
+        root.addLayout(left, 3)
+
+        side = QVBoxLayout()
+        game_box = QGroupBox("Partida")
+        gf = QFormLayout(game_box)
+        self.color = QComboBox()
+        self.color.addItems(["Brancas", "Pretas"])
+        self.color.setCurrentIndex(0 if agent_color == chess.WHITE else 1)
+        gf.addRow("Agente joga de", self.color)
+        self.opp_kind = QComboBox()
+        self.opp_kind.addItems(["Stockfish", "Humano (você)"])
+        gf.addRow("Adversário", self.opp_kind)
+        self.skill = QSpinBox()
+        self.skill.setRange(0, 20)
+        self.skill.setValue(self.settings.sandbox_opponent_skill)
+        gf.addRow("Nível do adversário", self.skill)
+        self.opp_time = QDoubleSpinBox()
+        self.opp_time.setRange(0.01, 5.0)
+        self.opp_time.setSingleStep(0.05)
+        self.opp_time.setValue(self.settings.sandbox_opponent_time_s)
+        gf.addRow("Tempo do adversário (s)", self.opp_time)
+        self.theme = QComboBox()
+        self.theme.addItems(list(THEMES))
+        self.theme.setCurrentText(self.settings.sandbox_theme)
+        self.theme.currentTextChanged.connect(self._set_theme)
+        gf.addRow("Tema", self.theme)
+        new_btn = QPushButton("Nova partida")
+        new_btn.clicked.connect(self.new_game)
+        gf.addRow(new_btn)
+        side.addWidget(game_box)
+
+        agent_box = QGroupBox("Agente (autoplay local)")
+        af = QFormLayout(agent_box)
+        self.source = QComboBox()
+        self.source.addItems(["Captura de tela desta região (DXcam/MSS)", "Renderização interna (sem captura de tela)"])
+        af.addRow("Observação", self.source)
+        self.agent_controls = StartStopControl(start_text="Ativar agente")
+        self.agent_controls.startRequested.connect(self.start_agent)
+        self.agent_controls.pauseRequested.connect(sessions.pause)
+        self.agent_controls.resumeRequested.connect(sessions.resume)
+        self.agent_controls.stopRequested.connect(self.stop_agent)
+        af.addRow(self.agent_controls)
+        self.agent_msg = QLabel("")
+        self.agent_msg.setWordWrap(True)
+        self.agent_msg.setObjectName("Muted")
+        af.addRow(self.agent_msg)
+        side.addWidget(agent_box)
+
+        stats_box = QGroupBox("Contadores")
+        sl = QVBoxLayout(stats_box)
+        self.stats = QLabel("")
+        self.stats.setObjectName("Mono")
+        sl.addWidget(self.stats)
+        side.addWidget(stats_box)
+
+        hist_box = QGroupBox("Partidas concluídas · replay")
+        hl = QVBoxLayout(hist_box)
+        self.history = QListWidget()
+        self.history.currentRowChanged.connect(self._select_history)
+        hl.addWidget(self.history)
+        self.replay = ChessBoardWidget(theme=self.settings.sandbox_theme)
+        self.replay.setMinimumSize(180, 180)
+        hl.addWidget(self.replay)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.valueChanged.connect(self._replay_step)
+        hl.addWidget(self.slider)
+        exp = QPushButton("Exportar PGN da partida")
+        exp.clicked.connect(self._export_selected)
+        hl.addWidget(exp)
+        side.addWidget(hist_box, 1)
+        root.addLayout(side, 2)
+
+        self.game.add_listener(self._game_changed_threadsafe)
+        self._dirty = False
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(50)
+        sessions.bridge.state.connect(lambda _o, n, r: self.chip.set_state(n, r))
+        sessions.bridge.message.connect(self._on_message)
+        sessions.runningChanged.connect(self._on_running)
+        self._refresh()
+
+    # ------------------------------------------------------------- partida
+    def _game_changed_threadsafe(self) -> None:
+        self._dirty = True  # lido pelo timer na thread da UI
+
+    def _poll(self) -> None:
+        if self._dirty:
+            self._dirty = False
+            self._refresh()
+
+    def _refresh(self) -> None:
+        self.board.update()
+        st = self.game.stats
+        ctrl = self.sessions.controller
+        verified = ctrl.verified_moves if ctrl is not None and self.agent_running else 0
+        self.stats.setText(
+            f"partidas iniciadas {st.games_started} · concluídas {st.games_finished}\n"
+            f"agente: V {st.agent_wins} · D {st.agent_losses} · E {st.draws}\n"
+            f"lances do agente {st.agent_moves} · confirmados na tela {verified}\n"
+            f"ações rejeitadas pela sandbox {st.rejected_actions}"
+        )
+        if self.history.count() != len(self.game.history):
+            self.history.clear()
+            for i, g in enumerate(self.game.history):
+                self.history.addItem(f"#{i + 1}  {g.headers['White']} × {g.headers['Black']}  {g.headers['Result']}")
+        if self.game.is_over and self.agent_running:
+            QTimer.singleShot(1500, self._auto_next_game)
+
+    def _auto_next_game(self) -> None:
+        if self.agent_running and self.game.is_over:
+            self.game.new_game()
+
+    def new_game(self) -> None:
+        agent = chess.WHITE if self.color.currentIndex() == 0 else chess.BLACK
+        self.game.new_game(agent)
+        self.model.selected = None
+        self.model.promotion = None
+        self.model.orientation = Orientation.WHITE_BOTTOM if agent == chess.WHITE else Orientation.BLACK_BOTTOM
+        self.board.set_model(self.model)
+        self.settings.sandbox_agent_color = "white" if agent == chess.WHITE else "black"
+        self._refresh()
+
+    def _set_theme(self, name: str) -> None:
+        self.board.theme = name
+        self.replay.theme = name
+        self.settings.sandbox_theme = name
+        self.board.update()
+
+    # --------------------------------------------------------------- agente
+    def _board_region(self) -> Region:
+        """Região física da tela que contém este tabuleiro (+ margem para a calibração)."""
+        r = self.board.board_rect()
+        top_left = self.board.mapToGlobal(r.topLeft().toPoint())
+        win = self.board.window().windowHandle()
+        screen = win.screen() if win is not None else None
+        if screen is None:
+            raise RuntimeError("Janela sem tela associada")
+        g = screen.geometry()
+        mapping = build_mapping(screen.name(), (g.x(), g.y(), g.width(), g.height()), screen.devicePixelRatio(),
+                                list_monitors())  # fmt: skip
+        m = CAPTURE_MARGIN
+        rect = QRectF(top_left.x() - m, top_left.y() - m, r.width() + 2 * m, r.height() + 2 * m)
+        return mapping.logical_rect_to_region(rect.x(), rect.y(), rect.width(), rect.height())
+
+    def start_agent(self) -> None:
+        if self.agent_running:
+            return
+        if self.game.is_over:
+            self.new_game()
+        agent = chess.WHITE if self.color.currentIndex() == 0 else chess.BLACK
+        if agent != self.game.agent_color or self.game.board.move_stack:
+            self.new_game()
+        self.model.agent_controlled = agent
+        executor = LocalSandboxExecutor(QtSandboxTarget(self.board))
+        try:
+            if self.source.currentIndex() == 0:
+                region = self._board_region()
+                capture = start_with_fallback(self.settings.capture_backend, region, self.settings.target_fps)
+                capture.stop()  # o controlador inicia a captura
+                src = f"tela {region.width}x{region.height}@{region.left},{region.top} ({capture.name})"
+            else:
+                size = int(self.board.board_rect().width())
+                orient = self.model.orientation
+                margin = CAPTURE_MARGIN
+
+                def render() -> object:
+                    b, last, _ = self.game.snapshot()
+                    hl = (last.from_square, last.to_square) if last else ()
+                    return render_board_rgb(b, size, orient, self.board.theme, margin=margin, highlights=hl)
+
+                capture = CallableCapture(render, (size + 2 * margin, size + 2 * margin), self.settings.target_fps)  # type: ignore[arg-type]
+                src = "renderização interna do laboratório"
+            self.sessions.start(capture, SessionMode.SANDBOX_AUTOPLAY, src, executor, agent)
+        except Exception as exc:
+            log.exception("Falha ao iniciar agente")
+            self.model.agent_controlled = None
+            self.agent_msg.setText(f"Não foi possível iniciar: {exc}")
+            return
+        self.agent_running = True
+        self._start_opponent()
+        self.agent_msg.setText(f"Observando via {src}. Mantenha o tabuleiro visível e a janela parada.")
+
+    def _start_opponent(self) -> None:
+        if self.opp_kind.currentIndex() != 0:
+            self.model.controls = {chess.WHITE, chess.BLACK}
+            return
+        try:
+            from argus.chess.stockfish_client import EngineOptions, StockfishClient
+
+            client = StockfishClient(
+                self.settings.stockfish_path or None,
+                EngineOptions(threads=1, hash_mb=16, skill_level=self.skill.value()),
+            )
+            self.opponent = StockfishOpponent(self.game, client, time_s=self.opp_time.value())
+            self.opponent.start()
+        except Exception as exc:
+            self.agent_msg.setText(f"Adversário Stockfish indisponível ({exc}); jogue você pelo outro lado.")
+            self.opponent = None
+
+    def stop_agent(self) -> None:
+        self.sessions.stop()
+
+    def _on_running(self, running: bool, paused: bool) -> None:
+        self.agent_controls.set_running(running and self.agent_running, paused)
+        if paused and self.opponent is not None:
+            self.opponent.set_enabled(False)
+        elif running and self.opponent is not None:
+            self.opponent.set_enabled(True)
+        if not running and self.agent_running:
+            self.agent_running = False
+            self.model.agent_controlled = None
+            if self.opponent is not None:
+                opp, self.opponent = self.opponent, None
+                opp.set_enabled(False)
+                threading.Thread(target=opp.stop, daemon=True).start()
+            self.agent_msg.setText("Agente parado. Você tem controle total do tabuleiro.")
+
+    def _on_message(self, level: str, text: str) -> None:
+        if self.agent_running:
+            self.agent_msg.setText(text)
+
+    # --------------------------------------------------------------- replay
+    def _select_history(self, row: int) -> None:
+        if 0 <= row < len(self.game.history):
+            game = self.game.history[row]
+            n = len(list(game.mainline_moves()))
+            self.slider.setRange(0, n)
+            self.slider.setValue(n)
+            self._replay_step(n)
+
+    def _replay_step(self, ply: int) -> None:
+        row = self.history.currentRow()
+        if not 0 <= row < len(self.game.history):
+            return
+        game = self.game.history[row]
+        board = game.board()
+        last = None
+        for i, mv in enumerate(game.mainline_moves()):
+            if i >= ply:
+                break
+            board.push(mv)
+            last = mv
+        self.replay.set_position(board, Orientation.WHITE_BOTTOM, None, last)
+
+    def _export_selected(self) -> None:
+        row = self.history.currentRow()
+        if not 0 <= row < len(self.game.history):
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar PGN", f"argus-lab-{row + 1}.pgn", "PGN (*.pgn)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(str(self.game.history[row]) + "\n")
+
+    def shutdown(self) -> None:
+        if self.opponent is not None:
+            self.opponent.stop()
+            self.opponent = None

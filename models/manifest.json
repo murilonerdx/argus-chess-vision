@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "name": "fenshot-chess-tiles-v2",
+      "file": "fenshot/chess-tiles-v2.onnx",
+      "sha256": "883f6a8e639e6d6b6399b3fda0508ad772e3c6f9cefa2e678a13f27b9fa6248d",
+      "bytes": 1289483,
+      "license": "MIT",
+      "license_file": "fenshot/LICENSE",
+      "source": "https://github.com/scoriiu/fenshot/blob/204f4ae8603530b1c32eaafdf77f4af20a8a9af9/packages/fenshot/model/chess-tiles-v2.onnx",
+      "commit": "204f4ae8603530b1c32eaafdf77f4af20a8a9af9",
+      "input": "tiles",
+      "input_shape": ["n", 1024],
+      "input_preprocessing": "ITU-R 601 gray; bilinear crop (edge clamp) of board box to 256x256; /255; 64 row-major 32x32 tiles ordered a1..h8 with a1 at image bottom-left (argus.vision.grid.extract_tiles)",
+      "output": "probs",
+      "output_shape": ["n", 13],
+      "classes": "1KQRBNPkqrbnp",
+      "notes": "Pesos treinados pelo autor do fenshot em corpus sintético (lichess + outros temas usados apenas como entrada de treino, segundo o README upstream). Apenas os pesos MIT são redistribuídos aqui."
+    }
+  ]
+}
