@@ -23,7 +23,9 @@ class StockfishOpponent:
         delay_s: float = 0.15,
     ) -> None:
         self.game = game
-        self.client = client or StockfishClient(options=EngineOptions(threads=1, hash_mb=16, skill_level=skill))
+        self.client = client or StockfishClient(
+            options=EngineOptions(threads=1, hash_mb=16, skill_level=skill)
+        )
         self.time_s = time_s
         self.delay_s = delay_s  # pausa "humana" para a tela estabilizar entre lances
         self._wake = threading.Event()

@@ -12,7 +12,8 @@ import threading
 
 import chess
 import chess.pgn
-from PySide6.QtCore import QRectF, Qt, QTimer
+import numpy as np
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -114,7 +115,9 @@ class SandboxPage(QWidget):
         agent_box = QGroupBox("Agente (autoplay local)")
         af = QFormLayout(agent_box)
         self.source = QComboBox()
-        self.source.addItems(["Captura de tela desta região (DXcam/MSS)", "Renderização interna (sem captura de tela)"])
+        self.source.addItems(
+            ["Captura de tela desta região (DXcam/MSS)", "Renderização interna (sem captura de tela)"]
+        )
         af.addRow("Observação", self.source)
         self.agent_controls = StartStopControl(start_text="Ativar agente")
         self.agent_controls.startRequested.connect(self.start_agent)
@@ -123,6 +126,8 @@ class SandboxPage(QWidget):
         self.agent_controls.stopRequested.connect(self.stop_agent)
         af.addRow(self.agent_controls)
         self.agent_msg = QLabel("")
+        self.agent_msg.setFixedHeight(48)  # altura fixa: mensagens não podem mover o tabuleiro observado
+        self.agent_msg.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.agent_msg.setWordWrap(True)
         self.agent_msg.setObjectName("Muted")
         af.addRow(self.agent_msg)
@@ -185,7 +190,9 @@ class SandboxPage(QWidget):
         if self.history.count() != len(self.game.history):
             self.history.clear()
             for i, g in enumerate(self.game.history):
-                self.history.addItem(f"#{i + 1}  {g.headers['White']} × {g.headers['Black']}  {g.headers['Result']}")
+                self.history.addItem(
+                    f"#{i + 1}  {g.headers['White']} × {g.headers['Black']}  {g.headers['Result']}"
+                )
         if self.game.is_over and self.agent_running:
             QTimer.singleShot(1500, self._auto_next_game)
 
@@ -198,7 +205,9 @@ class SandboxPage(QWidget):
         self.game.new_game(agent)
         self.model.selected = None
         self.model.promotion = None
-        self.model.orientation = Orientation.WHITE_BOTTOM if agent == chess.WHITE else Orientation.BLACK_BOTTOM
+        self.model.orientation = (
+            Orientation.WHITE_BOTTOM if agent == chess.WHITE else Orientation.BLACK_BOTTOM
+        )
         self.board.set_model(self.model)
         self.settings.sandbox_agent_color = "white" if agent == chess.WHITE else "black"
         self._refresh()
@@ -235,6 +244,11 @@ class SandboxPage(QWidget):
             self.new_game()
         self.model.agent_controlled = agent
         executor = LocalSandboxExecutor(QtSandboxTarget(self.board))
+        # Marca como ativo ANTES de iniciar (os sinais de estado chegam durante o start) e trava a
+        # geometria do tabuleiro antes de medir a região da tela.
+        self.agent_running = True
+        self._screen_source = self.source.currentIndex() == 0
+        self.board.setFixedSize(self.board.size())
         try:
             if self.source.currentIndex() == 0:
                 region = self._board_region()
@@ -246,20 +260,25 @@ class SandboxPage(QWidget):
                 orient = self.model.orientation
                 margin = CAPTURE_MARGIN
 
-                def render() -> object:
+                def render() -> np.ndarray:
                     b, last, _ = self.game.snapshot()
                     hl = (last.from_square, last.to_square) if last else ()
                     return render_board_rgb(b, size, orient, self.board.theme, margin=margin, highlights=hl)
 
-                capture = CallableCapture(render, (size + 2 * margin, size + 2 * margin), self.settings.target_fps)  # type: ignore[arg-type]
+                capture = CallableCapture(
+                    render, (size + 2 * margin, size + 2 * margin), self.settings.target_fps
+                )
                 src = "renderização interna do laboratório"
             self.sessions.start(capture, SessionMode.SANDBOX_AUTOPLAY, src, executor, agent)
         except Exception as exc:
             log.exception("Falha ao iniciar agente")
+            self.agent_running = False
             self.model.agent_controlled = None
+            self._unlock_board()
             self.agent_msg.setText(f"Não foi possível iniciar: {exc}")
             return
-        self.agent_running = True
+        self.agent_controls.set_running(True, False)
+        self.board.window().installEventFilter(self)
         self._start_opponent()
         self.agent_msg.setText(f"Observando via {src}. Mantenha o tabuleiro visível e a janela parada.")
 
@@ -280,6 +299,35 @@ class SandboxPage(QWidget):
             self.agent_msg.setText(f"Adversário Stockfish indisponível ({exc}); jogue você pelo outro lado.")
             self.opponent = None
 
+    def _unlock_board(self) -> None:
+        self.board.setMinimumSize(240, 240)
+        self.board.setMaximumSize(16777215, 16777215)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """Se a janela se mover/redimensionar durante a observação por tela, reposiciona a região.
+
+        O tabuleiro pertence ao próprio app, então sua posição física é conhecida com exatidão.
+        """
+        if (
+            self.agent_running
+            and getattr(self, "_screen_source", False)
+            and event.type() in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.WindowStateChange)
+        ):
+            QTimer.singleShot(150, self._follow_board)
+        return False
+
+    def _follow_board(self) -> None:
+        ctrl = self.sessions.controller
+        if not self.agent_running or ctrl is None or ctrl.capture is None:
+            return
+        try:
+            region = self._board_region()
+        except RuntimeError:
+            return
+        if region != ctrl.capture.region:
+            ctrl.select_region(region)
+            self.agent_msg.setText("Janela movida: região de captura reposicionada e grade recalibrada.")
+
     def stop_agent(self) -> None:
         self.sessions.stop()
 
@@ -291,6 +339,8 @@ class SandboxPage(QWidget):
             self.opponent.set_enabled(True)
         if not running and self.agent_running:
             self.agent_running = False
+            self._unlock_board()
+            self.board.window().removeEventFilter(self)
             self.model.agent_controlled = None
             if self.opponent is not None:
                 opp, self.opponent = self.opponent, None

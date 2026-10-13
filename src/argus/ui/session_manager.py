@@ -66,7 +66,9 @@ class SessionManager(QObject):
         self.session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         if s.record_frames:
             record_dir = app_data_dir() / "recordings" / self.session_id
-        cfg = ControllerConfig(stable_frames=s.stable_frames, profile=self.services.profile(), record_dir=record_dir)
+        cfg = ControllerConfig(
+            stable_frames=s.stable_frames, profile=self.services.profile(), record_dir=record_dir
+        )
         self.engine = self.services.make_engine()
         ctrl = SessionController(self.services.recognizer, self.engine, executor, cfg)
         ctrl.add_listener(self.bridge.listener)
@@ -81,7 +83,9 @@ class SessionManager(QObject):
             self.controller = None
             raise
         if self.engine is None:
-            self.bridge.message.emit("warning", "Stockfish não encontrado: apenas reconhecimento (sem recomendações)")
+            self.bridge.message.emit(
+                "warning", "Stockfish não encontrado: apenas reconhecimento (sem recomendações)"
+            )
         self.runningChanged.emit(True, False)
         return ctrl
 

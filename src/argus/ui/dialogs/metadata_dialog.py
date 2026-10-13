@@ -53,7 +53,12 @@ class MetadataDialog(QDialog):
         possible = plausible_castling(placement)
         self.castle: dict[str, QCheckBox] = {}
         crow = QHBoxLayout()
-        for flag, label in (("K", "O-O brancas"), ("Q", "O-O-O brancas"), ("k", "O-O pretas"), ("q", "O-O-O pretas")):
+        for flag, label in (
+            ("K", "O-O brancas"),
+            ("Q", "O-O-O brancas"),
+            ("k", "O-O pretas"),
+            ("q", "O-O-O pretas"),
+        ):
             cb = QCheckBox(label)
             cb.setEnabled(flag in possible)
             self.castle[flag] = cb
@@ -68,7 +73,9 @@ class MetadataDialog(QDialog):
         self.error = QLabel("")
         self.error.setStyleSheet("color: #f0564f")
         lay.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)

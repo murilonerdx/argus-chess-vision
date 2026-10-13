@@ -102,7 +102,9 @@ class FenMetadata:
 
 def compose_fen(placement: str, meta: FenMetadata) -> str:
     turn = "w" if meta.turn == chess.WHITE else "b"
-    return f"{placement} {turn} {meta.castling or '-'} {meta.en_passant or '-'} {meta.halfmove} {meta.fullmove}"
+    return (
+        f"{placement} {turn} {meta.castling or '-'} {meta.en_passant or '-'} {meta.halfmove} {meta.fullmove}"
+    )
 
 
 def plausible_castling(placement: str) -> str:

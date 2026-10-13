@@ -27,7 +27,9 @@ def rgb_to_gray(rgb: np.ndarray) -> np.ndarray:
     return np.asarray(0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2], dtype=np.float32)
 
 
-def _bilinear_axis(start: float, extent: float, n: int, limit: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _bilinear_axis(
+    start: float, extent: float, n: int, limit: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     t = np.arange(n, dtype=np.float64)
     s = start + ((t + 0.5) * extent) / n - 0.5
     f = np.floor(s)

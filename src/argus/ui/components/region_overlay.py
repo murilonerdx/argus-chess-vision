@@ -10,9 +10,20 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QKeyEvent, QMouseEvent, QPainter, QPen, QScreen
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QScreen,
+)
 from PySide6.QtWidgets import QWidget
 
 from argus.capture.monitors import list_monitors
@@ -27,6 +38,7 @@ def window_rect_at(px: int, py: int) -> tuple[int, int, int, int] | None:
     """(left, top, right, bottom) físico da janela de topo sob o ponto (somente Windows)."""
     if sys.platform != "win32":
         return None
+    assert sys.platform == "win32"
     import ctypes
     from ctypes import wintypes
 
@@ -180,7 +192,12 @@ class _ScreenOverlay(QWidget):
                 self.sel = QRectF(lx0 - g.x(), ly0 - g.y(), lx1 - lx0, ly1 - ly0).intersected(
                     QRectF(0, 0, self.width(), self.height())
                 )
-        elif self.sel is not None and k in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+        elif self.sel is not None and k in (
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+        ):
             step = (10 if mods & Qt.KeyboardModifier.ShiftModifier else 1) / self.mapping.dpr
             dx = {Qt.Key.Key_Left: -step, Qt.Key.Key_Right: step}.get(Qt.Key(k), 0.0)
             dy = {Qt.Key.Key_Up: -step, Qt.Key.Key_Down: step}.get(Qt.Key(k), 0.0)
@@ -219,7 +236,9 @@ class _ScreenOverlay(QWidget):
                 p.drawRect(r.adjusted(3, 3, -3, -3))
             region = self._region()
             if region is not None:
-                label = f"{region.width}×{region.height} px  @ ({region.left}, {region.top})  {region.monitor_id}"
+                label = (
+                    f"{region.width}×{region.height} px  @ ({region.left}, {region.top})  {region.monitor_id}"
+                )
                 self._label(p, QPointF(s.left(), max(18, s.top() - 8)), label)
         if self._mouse.x() >= 0 and self._drag_mode is None:
             p.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.PenStyle.DashLine))
@@ -252,7 +271,7 @@ class _ScreenOverlay(QWidget):
 class RegionSelectionOverlay:
     """Coordena um overlay por tela; chama ``on_done(Region | None)`` uma única vez."""
 
-    def __init__(self, on_done, initial: Region | None = None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, on_done: Callable[[Region | None], None], initial: Region | None = None) -> None:
         self._on_done = on_done
         self._overlays: list[_ScreenOverlay] = []
         self._finished = False

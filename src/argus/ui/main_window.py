@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 
 import chess
@@ -141,16 +142,16 @@ class MainWindow(QMainWindow):
         self.emergencyStop.connect(self.emergency_stop, Qt.ConnectionType.QueuedConnection)
 
         for seq in ("F12", "Ctrl+Shift+X", "Ctrl+."):
-            QShortcut(QKeySequence(seq), self, activated=self.emergency_stop, context=Qt.ShortcutContext.ApplicationShortcut)
+            QShortcut(QKeySequence(seq), self, self.emergency_stop, Qt.ShortcutContext.ApplicationShortcut)
         for i in range(len(PAGES)):
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.nav.setCurrentRow(i))
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda i=i: self.nav.setCurrentRow(i))
 
         region = services.settings.last_region
         if region is not None:
-            try:
-                self.monitor.set_region(Region(region.monitor_id, region.left, region.top, region.width, region.height))
-            except ValueError:
-                pass
+            with contextlib.suppress(ValueError):
+                self.monitor.set_region(
+                    Region(region.monitor_id, region.left, region.top, region.width, region.height)
+                )
         self._apply_settings()
 
     # -------------------------------------------------------------- navegação
@@ -207,7 +208,11 @@ class MainWindow(QMainWindow):
         s = self.services.settings
         s.last_region = RegionProfile(region.monitor_id, region.left, region.top, region.width, region.height)
         self.services.save()
-        if self.sessions.running and self.sessions.controller is not None and self.sessions.controller.capture:
+        if (
+            self.sessions.running
+            and self.sessions.controller is not None
+            and self.sessions.controller.capture
+        ):
             self.sessions.controller.select_region(region)
         self._message("info", f"Região selecionada: {region.width}×{region.height} px em {region.monitor_id}")
 
@@ -227,7 +232,9 @@ class MainWindow(QMainWindow):
         try:
             capture = start_with_fallback(s.capture_backend, region, s.target_fps)
             capture.stop()
-            self.sessions.start(capture, SessionMode.OBSERVE, f"tela {region.width}x{region.height} ({capture.name})")
+            self.sessions.start(
+                capture, SessionMode.OBSERVE, f"tela {region.width}x{region.height} ({capture.name})"
+            )
         except Exception as exc:
             log.exception("Falha ao iniciar observação")
             self._message("error", f"Não foi possível iniciar: {exc}")
@@ -268,7 +275,9 @@ class MainWindow(QMainWindow):
         self.sandbox._refresh()
         self.goto("sandbox")
         self.sandbox.history.setCurrentRow(len(self.sandbox.game.history) - 1)
-        self._message("info", f"PGN importado: {game.headers.get('White', '?')} × {game.headers.get('Black', '?')}")
+        self._message(
+            "info", f"PGN importado: {game.headers.get('White', '?')} × {game.headers.get('Black', '?')}"
+        )
 
     def closeEvent(self, e: QCloseEvent) -> None:
         self.sessions.stop()
@@ -277,4 +286,3 @@ class MainWindow(QMainWindow):
             self._hotkey.stop()
         self.services.save()
         super().closeEvent(e)
-

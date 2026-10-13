@@ -53,7 +53,7 @@ class TemplateMatchClassifier:
             light = int(_square_is_light_image_order(k))
             sums[light, c] += tiles[k]
             counts[light, c] += 1
-        if counts[:, 0].min() == 0:
+        if np.min(counts[:, 0]) == 0:
             raise ValueError("Calibração requer casas vazias claras e escuras")
         templates = np.zeros_like(sums)
         bg = np.zeros(2)

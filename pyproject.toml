@@ -52,7 +52,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-ignore = ["RUF001", "RUF002", "RUF003", "SIM108"]
+ignore = ["RUF001", "RUF002", "RUF003", "SIM108", "E501"]  # comprimento: ruff format
 
 [tool.mypy]
 python_version = "3.11"
@@ -78,3 +78,8 @@ markers = [
     "windows: requer desktop Windows real",
 ]
 qt_api = "pyside6"
+
+[[tool.mypy.overrides]]
+# Código Win32 via ctypes (windll/WINFUNCTYPE não existem nos stubs de outras plataformas)
+module = ["argus.capture.monitors", "argus.ui.hotkeys"]
+disable_error_code = ["attr-defined", "unused-ignore"]

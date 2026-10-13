@@ -69,5 +69,5 @@ def summarize(values: list[float]) -> dict[str, float]:
         "p50": float(np.percentile(a, 50)),
         "p95": float(np.percentile(a, 95)),
         "p99": float(np.percentile(a, 99)),
-        "max": float(a.max()),
+        "max": float(np.max(a)),
     }

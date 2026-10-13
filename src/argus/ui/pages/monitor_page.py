@@ -20,7 +20,14 @@ from PySide6.QtWidgets import (
 )
 
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
-from argus.domain.types import BoardObservation, CapturedFrame, ChessPosition, EngineAnalysis, Orientation, Region
+from argus.domain.types import (
+    BoardObservation,
+    CapturedFrame,
+    ChessPosition,
+    EngineAnalysis,
+    Orientation,
+    Region,
+)
 from argus.execution.base import ExecutionResult
 from argus.orchestrator.event_bus import MetricsSnapshot
 from argus.ui.components.chess_board_widget import ChessBoardWidget
@@ -179,7 +186,9 @@ class MonitorPage(QWidget):
         self.chip.set_state(new, reason)
 
     def _on_frame(self, frame: CapturedFrame) -> None:
-        self.preview.set_frame(frame.rgb, f"frame #{frame.frame_id} · {frame.backend} · {frame.capture_ms:.1f} ms")
+        self.preview.set_frame(
+            frame.rgb, f"frame #{frame.frame_id} · {frame.backend} · {frame.capture_ms:.1f} ms"
+        )
 
     def _on_observation(self, obs: BoardObservation) -> None:
         self._last_obs = obs
@@ -278,7 +287,9 @@ class MonitorPage(QWidget):
 
     def _flip(self) -> None:
         new = (
-            Orientation.BLACK_BOTTOM if self.board.orientation == Orientation.WHITE_BOTTOM else Orientation.WHITE_BOTTOM
+            Orientation.BLACK_BOTTOM
+            if self.board.orientation == Orientation.WHITE_BOTTOM
+            else Orientation.WHITE_BOTTOM
         )
         ctrl = self.sessions.controller
         if ctrl is not None:

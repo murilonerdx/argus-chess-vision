@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import sys
 from dataclasses import dataclass
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ def ensure_dpi_awareness() -> None:
 
 
 def _windows_monitors() -> list[MonitorInfo]:
+    assert sys.platform == "win32"
     import ctypes
     from ctypes import wintypes
 
@@ -66,7 +68,9 @@ def _windows_monitors() -> list[MonitorInfo]:
         if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
             r = info.rcMonitor
             out.append(
-                MonitorInfo(info.szDevice, r.left, r.top, r.right - r.left, r.bottom - r.top, bool(info.dwFlags & 1))
+                MonitorInfo(
+                    info.szDevice, r.left, r.top, r.right - r.left, r.bottom - r.top, bool(info.dwFlags & 1)
+                )
             )
         return 1
 
@@ -86,7 +90,7 @@ def list_monitors() -> list[MonitorInfo]:
     try:
         import mss
 
-        with mss.mss() as sct:
+        with _mss_factory(mss)() as sct:
             mons_raw = sct.monitors[1:]
     except Exception:
         log.warning("MSS não conseguiu listar monitores", exc_info=True)
@@ -102,3 +106,8 @@ def monitor_for_point(monitors: list[MonitorInfo], x: int, y: int) -> MonitorInf
         if m.contains(x, y):
             return m
     return None
+
+
+def _mss_factory(module: Any) -> Any:
+    """``mss.MSS`` (>= 10.2) ou ``mss.mss`` (versões anteriores)."""
+    return getattr(module, "MSS", None) or module.mss

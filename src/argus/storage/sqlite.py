@@ -74,7 +74,9 @@ class SessionStore:
                 (limit,),
             ).fetchall()
         return [
-            SessionRecord(r[0], r[1], r[2], r[3], r[4], r[5] or "", r[6] or 0, json.loads(r[7]), json.loads(r[8]))
+            SessionRecord(
+                r[0], r[1], r[2], r[3], r[4], r[5] or "", r[6] or 0, json.loads(r[7]), json.loads(r[8])
+            )
             for r in rows
         ]
 

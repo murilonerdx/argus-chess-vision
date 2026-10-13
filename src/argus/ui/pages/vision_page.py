@@ -127,7 +127,9 @@ class VisionPage(QWidget):
 
     # -------------------------------------------------------------- entrada
     def open_image_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Abrir imagem", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Abrir imagem", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)"
+        )
         if path:
             self.open_image(path)
 
@@ -149,7 +151,9 @@ class VisionPage(QWidget):
     def _recognizer(self) -> BoardRecognizer | None:
         if self.backend.currentIndex() == 1:
             if not self.templates.calibrated:
-                self.summary.setText("Templates não calibrados: reconheça com a CNN, corrija e clique em Calibrar.")
+                self.summary.setText(
+                    "Templates não calibrados: reconheça com a CNN, corrija e clique em Calibrar."
+                )
                 return None
             return BoardRecognizer(self.templates)
         return self.services.recognizer
@@ -168,7 +172,9 @@ class VisionPage(QWidget):
             self.preview.set_frame(self.image, "sem tabuleiro")
             return
         self.obs = obs
-        self.labels = [PIECE_LABELS[i] for i in obs.probs.argmax(axis=1)] if obs.probs is not None else self.labels
+        self.labels = (
+            [PIECE_LABELS[i] for i in obs.probs.argmax(axis=1)] if obs.probs is not None else self.labels
+        )
         self._render((time.perf_counter() - t0) * 1000)
 
     # ------------------------------------------------------------- exibição
@@ -204,8 +210,9 @@ class VisionPage(QWidget):
     def _render_patches(self, squares: list[int]) -> None:
         while self.patches.count():
             item = self.patches.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.deleteLater()
         if self.obs is None or self.image is None or self.obs.corners is None:
             return
         tiles = extract_tiles(rgb_to_gray(self.image), self.obs.corners)

@@ -45,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger(__name__).info("ARGUS %s iniciado; log em %s", __version__, log_path)
 
     if args.smoke_test or args.screenshot:
+
         def finish() -> None:
             if args.screenshot:
                 win.grab().save(args.screenshot)

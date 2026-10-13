@@ -47,8 +47,14 @@ def click_widget_square(widget: ChessBoardWidget, square: int) -> ClickOutcome:
     widget.agent_click_in_progress = True
     try:
         for etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
-            buttons = Qt.MouseButton.LeftButton if etype == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton
-            ev = QMouseEvent(etype, pos, gpos, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+            buttons = (
+                Qt.MouseButton.LeftButton
+                if etype == QEvent.Type.MouseButtonPress
+                else Qt.MouseButton.NoButton
+            )
+            ev = QMouseEvent(
+                etype, pos, gpos, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier
+            )
             QApplication.sendEvent(widget, ev)
     finally:
         widget.agent_click_in_progress = False

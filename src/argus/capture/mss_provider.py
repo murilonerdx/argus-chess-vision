@@ -20,7 +20,7 @@ class MssCapture(ThreadedCapture):
     def _open(self) -> None:
         import mss
 
-        self._sct = mss.mss()
+        self._sct = _mss_factory(mss)()
 
     def _close(self) -> None:
         if self._sct is not None:
@@ -33,3 +33,8 @@ class MssCapture(ThreadedCapture):
         )
         bgra = np.asarray(shot)  # HxWx4 BGRA, coordenadas físicas
         return np.ascontiguousarray(bgra[:, :, 2::-1])
+
+
+def _mss_factory(module: Any) -> Any:
+    """``mss.MSS`` (>= 10.2) ou ``mss.mss`` (versões anteriores)."""
+    return getattr(module, "MSS", None) or module.mss

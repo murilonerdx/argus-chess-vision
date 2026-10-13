@@ -109,7 +109,11 @@ class LegalReconciler:
         margin = second_cost - best_cost
         if best_cost > cfg.accept_cost:
             return ReconcileResult(
-                ReconcileKind.NO_MATCH, (), best_cost, margin, f"melhor custo {best_cost:.1f} > {cfg.accept_cost}"
+                ReconcileKind.NO_MATCH,
+                (),
+                best_cost,
+                margin,
+                f"melhor custo {best_cost:.1f} > {cfg.accept_cost}",
             )
         if margin < cfg.min_margin:
             return ReconcileResult(

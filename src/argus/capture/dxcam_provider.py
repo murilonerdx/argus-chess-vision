@@ -42,7 +42,12 @@ def _find_output(region: Region) -> tuple[int, int, tuple[int, int, int, int]]:
             output.update_desc()
             dc = output.desc.DesktopCoordinates
             rect = (int(dc.left), int(dc.top), int(dc.right), int(dc.bottom))
-            if rect[0] <= region.left and rect[1] <= region.top and region.right <= rect[2] and region.bottom <= rect[3]:
+            if (
+                rect[0] <= region.left
+                and rect[1] <= region.top
+                and region.right <= rect[2]
+                and region.bottom <= rect[3]
+            ):
                 return d_idx, o_idx, rect
     raise CaptureError(
         "A região não está contida em um único monitor (DXGI captura por monitor). Ajuste a seleção."

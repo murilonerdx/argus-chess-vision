@@ -119,7 +119,7 @@ class ThreadedCapture(abc.ABC):
         def run() -> None:
             try:
                 self._open()
-            except BaseException as exc:  # noqa: BLE001 - reportado ao chamador
+            except BaseException as exc:
                 failure.append(exc)
                 ready.set()
                 return

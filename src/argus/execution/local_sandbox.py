@@ -84,7 +84,9 @@ class LocalSandboxExecutor:
     def execute(self, request: ExecutionRequest, current_position_id: str | None) -> ExecutionResult:
         t0 = time.perf_counter()
         if self.guard.was_executed(request.move_id):
-            res = ExecutionResult(ExecutionStatus.ALREADY_EXECUTED, request.move_id, ("move_id já executado",))
+            res = ExecutionResult(
+                ExecutionStatus.ALREADY_EXECUTED, request.move_id, ("move_id já executado",)
+            )
             self.log.append(res)
             return res
         authorized = is_authorized_target(self.target)
@@ -106,7 +108,10 @@ class LocalSandboxExecutor:
             res = ExecutionResult(ExecutionStatus.EXECUTED, request.move_id, (), latency)
         else:
             res = ExecutionResult(
-                ExecutionStatus.FAILED, request.move_id, (f"cliques resultaram em {[o.value for o in outcomes]}",), latency
+                ExecutionStatus.FAILED,
+                request.move_id,
+                (f"cliques resultaram em {[o.value for o in outcomes]}",),
+                latency,
             )
         self.log.append(res)
         return res

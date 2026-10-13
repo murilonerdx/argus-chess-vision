@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import chess
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from argus.domain.types import Orientation
@@ -118,7 +118,7 @@ class ChessBoardWidget(QWidget):
         else:
             self.squareClicked.emit(sq)
 
-    def keyPressEvent(self, e) -> None:  # type: ignore[no-untyped-def]
+    def keyPressEvent(self, e: QKeyEvent) -> None:
         """Navegação por teclado: setas movem o foco, Enter/Espaço clica a casa focada."""
         f, r = chess.square_file(self._focus_square), chess.square_rank(self._focus_square)
         sign = 1 if self.orientation == Orientation.WHITE_BOTTOM else -1
@@ -192,7 +192,9 @@ class ChessBoardWidget(QWidget):
             if conf < 0.7:
                 p.fillRect(cell, QColor(240, 86, 79, 110))
             bar = QRectF(cell.x() + 2, cell.bottom() - 5, (sq - 4) * conf, 3)
-            color = QColor("#3fb950") if conf >= 0.9 else QColor("#e6b450") if conf >= 0.7 else QColor("#f0564f")
+            color = (
+                QColor("#3fb950") if conf >= 0.9 else QColor("#e6b450") if conf >= 0.7 else QColor("#f0564f")
+            )
             p.fillRect(bar, color)
             if conf < 0.9:
                 p.setPen(QColor(0, 0, 0, 200))

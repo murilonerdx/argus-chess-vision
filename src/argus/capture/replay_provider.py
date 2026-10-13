@@ -82,7 +82,9 @@ class CallableCapture(ThreadedCapture):
 
     name = "internal"
 
-    def __init__(self, source: Callable[[], np.ndarray | None], size: tuple[int, int], target_fps: float = 15.0):
+    def __init__(
+        self, source: Callable[[], np.ndarray | None], size: tuple[int, int], target_fps: float = 15.0
+    ):
         super().__init__(Region("internal", 0, 0, size[0], size[1]), target_fps)
         self._source = source
 

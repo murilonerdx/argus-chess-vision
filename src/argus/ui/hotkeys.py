@@ -21,7 +21,7 @@ WM_QUIT = 0x0012
 
 
 def parse_hotkey(text: str) -> tuple[int, int]:
-    """"Ctrl+Alt+F12" -> (modificadores, virtual-key)."""
+    """ "Ctrl+Alt+F12" -> (modificadores, virtual-key)."""
     mods = 0
     vk = 0
     for part in [p.strip().upper() for p in text.split("+") if p.strip()]:
@@ -62,6 +62,7 @@ class GlobalHotkey:
         ready = threading.Event()
 
         def run() -> None:
+            assert sys.platform == "win32"
             import ctypes
             from ctypes import wintypes
 

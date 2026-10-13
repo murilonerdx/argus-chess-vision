@@ -65,8 +65,13 @@ class HomePage(QWidget):
         self.services = services
         self.store = store
         root = QVBoxLayout(self)
-        root.addWidget(_title("ARGUS Chess Vision", "Agente visual local-first: observe um tabuleiro na tela, "
-                              "reconstrua a partida e consulte o Stockfish. Autoplay somente no laboratório local."))  # fmt: skip
+        root.addWidget(
+            _title(
+                "ARGUS Chess Vision",
+                "Agente visual local-first: observe um tabuleiro na tela, "
+                "reconstrua a partida e consulte o Stockfish. Autoplay somente no laboratório local.",
+            )
+        )
         actions = QHBoxLayout()
         for text, ic, sig, primary in (
             ("Iniciar análise", "play", self.startAnalysis, True),
@@ -133,8 +138,13 @@ class EnginePage(QWidget):
         self.services = services
         s = services.settings
         root = QVBoxLayout(self)
-        root.addWidget(_title("Motor", "Stockfish roda como processo separado via UCI. Perfis são sugestões: "
-                              "não garantem força nem latência."))  # fmt: skip
+        root.addWidget(
+            _title(
+                "Motor",
+                "Stockfish roda como processo separado via UCI. Perfis são sugestões: "
+                "não garantem força nem latência.",
+            )
+        )
         box = QGroupBox("Configuração")
         f = QFormLayout(box)
         path_row = QHBoxLayout()
@@ -237,7 +247,9 @@ class HistoryPage(QWidget):
         super().__init__(parent)
         self.store = store
         root = QVBoxLayout(self)
-        root.addWidget(_title("Histórico", "Sessões salvas localmente (SQLite). Nenhuma imagem é armazenada aqui."))
+        root.addWidget(
+            _title("Histórico", "Sessões salvas localmente (SQLite). Nenhuma imagem é armazenada aqui.")
+        )
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self._show)
         root.addWidget(self.list, 1)
@@ -262,20 +274,29 @@ class HistoryPage(QWidget):
         self._records = self.store.recent(100) if self.store else []
         for r in self._records:
             when = _dt.datetime.fromtimestamp(r.started_at).strftime("%d/%m/%Y %H:%M")
-            self.list.addItem(f"{when} · {r.mode} · {r.plies} meios-lances · incidentes {sum(r.incidents.values())}")
+            self.list.addItem(
+                f"{when} · {r.mode} · {r.plies} meios-lances · incidentes {sum(r.incidents.values())}"
+            )
 
     def _show(self, row: int) -> None:
         if 0 <= row < len(self._records):
             r = self._records[row]
             self.pgn.setPlainText(
-                r.pgn + "\n\n" + json.dumps({"incidents": r.incidents, "metrics": r.metrics, "source": r.source},
-                                            indent=2, ensure_ascii=False)  # fmt: skip
+                r.pgn
+                + "\n\n"
+                + json.dumps(
+                    {"incidents": r.incidents, "metrics": r.metrics, "source": r.source},
+                    indent=2,
+                    ensure_ascii=False,
+                )
             )
 
     def _export(self) -> None:
         row = self.list.currentRow()
         if 0 <= row < len(self._records):
-            path, _ = QFileDialog.getSaveFileName(self, "Exportar PGN", f"{self._records[row].id}.pgn", "PGN (*.pgn)")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Exportar PGN", f"{self._records[row].id}.pgn", "PGN (*.pgn)"
+            )
             if path:
                 Path(path).write_text(self._records[row].pgn + "\n", encoding="utf-8")
 
@@ -291,7 +312,9 @@ class BenchmarkPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         root = QVBoxLayout(self)
-        root.addWidget(_title("Benchmarks", "Medições reais nesta máquina (CPU). Resultados exportados em JSON/CSV."))
+        root.addWidget(
+            _title("Benchmarks", "Medições reais nesta máquina (CPU). Resultados exportados em JSON/CSV.")
+        )
         row = QHBoxLayout()
         self.boards = QSpinBox()
         self.boards.setRange(4, 1000)
@@ -332,8 +355,14 @@ class BenchmarkPage(QWidget):
                 else:
                     rows = [bm.bench_capture("auto", w, w) for w in (320, 640)]
                 out = app_data_dir() / "benchmarks" / f"{suite}-{_dt.datetime.now():%Y%m%d-%H%M%S}"
-                bm.write_report(out, {"environment": bm.environment_info(), suite: rows,
-                                      "recognition": rows if suite == "recognition" else []})  # fmt: skip
+                bm.write_report(
+                    out,
+                    {
+                        "environment": bm.environment_info(),
+                        suite: rows,
+                        "recognition": rows if suite == "recognition" else [],
+                    },
+                )
                 self._worker.done.emit((rows, str(out)))
             except Exception as exc:
                 self._worker.done.emit(([], f"falhou: {type(exc).__name__}: {exc}"))
@@ -341,7 +370,9 @@ class BenchmarkPage(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def _done(self, payload: object) -> None:
-        rows, where = payload  # type: ignore[misc]
+        assert isinstance(payload, tuple)
+        rows: list[dict] = payload[0]
+        where: str = payload[1]
         self.status.setText(f"Concluído · relatório: {where}")
         if not rows:
             return

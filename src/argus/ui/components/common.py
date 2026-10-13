@@ -217,7 +217,9 @@ class EngineScore(QWidget):
         best_san = first.san[0] if first and first.san else "—"
         state = "" if a.complete else "  (parcial)"
         self.best.setText(f"Melhor lance: <b>{best_san}</b> ({a.best_move_uci or '—'}){state}")
-        self.meta.setText(f"prof. {a.depth} · {a.nodes:,} nós · {a.nps:,} nps · {a.time_ms:.0f} ms".replace(",", "."))
+        self.meta.setText(
+            f"prof. {a.depth} · {a.nodes:,} nós · {a.nps:,} nps · {a.time_ms:.0f} ms".replace(",", ".")
+        )
         rows = []
         for line in a.lines:
             sc = f"#{line.mate}" if line.mate is not None else f"{(line.score_cp or 0) / 100:+.2f}"
@@ -243,7 +245,9 @@ class MoveList(QListWidget):
 class PerformanceTimeline(QWidget):
     """Sparkline leve (redesenhada só quando chega um ponto novo)."""
 
-    def __init__(self, label: str, unit: str = "ms", maxlen: int = 120, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, label: str, unit: str = "ms", maxlen: int = 120, parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self.label = label
         self.unit = unit

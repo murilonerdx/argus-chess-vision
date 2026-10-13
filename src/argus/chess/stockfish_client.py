@@ -49,11 +49,13 @@ def _candidate_paths() -> list[Path]:
     if which:
         paths.append(Path(which))
     if sys.platform == "win32":
-        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("LOCALAPPDATA", "")):
+        for base in (os.environ.get("PROGRAMFILES", r"C:\Program Files"), os.environ.get("LOCALAPPDATA", "")):
             if base:
                 paths.extend(sorted(Path(base).glob("Stockfish*/**/stockfish*.exe")))
     else:
-        paths.extend([Path("/usr/games/stockfish"), Path("/usr/bin/stockfish"), Path("/opt/homebrew/bin/stockfish")])
+        paths.extend(
+            [Path("/usr/games/stockfish"), Path("/usr/bin/stockfish"), Path("/opt/homebrew/bin/stockfish")]
+        )
     return paths
 
 
@@ -76,7 +78,9 @@ class EngineOptions:
 
 
 class StockfishClient:
-    def __init__(self, path: str | os.PathLike[str] | None = None, options: EngineOptions | None = None) -> None:
+    def __init__(
+        self, path: str | os.PathLike[str] | None = None, options: EngineOptions | None = None
+    ) -> None:
         found = find_stockfish(path)
         if found is None:
             raise EngineUnavailableError(
@@ -300,6 +304,11 @@ class AnalysisService:
             self.on_result(a)
 
     def _run(self) -> None:
+        try:
+            self.client.start()  # aquece o processo do motor antes da primeira posição
+        except Exception as exc:
+            log.exception("Motor não iniciou")
+            self.errors.append(f"{type(exc).__name__}: {exc}")
         while True:
             with self._cv:
                 while not self._stop and (self._pending is None or self._paused):

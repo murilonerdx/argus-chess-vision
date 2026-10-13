@@ -1,0 +1,91 @@
+"""E2E: o agente joga partidas completas no laboratório observando PIXELS e verificando cada lance."""
+
+from __future__ import annotations
+
+import time
+
+import chess
+import pytest
+
+from argus.domain.types import AppState
+
+pytestmark = [pytest.mark.stockfish, pytest.mark.slow]
+
+
+def test_headless_full_games(qgui):
+    from argus.sandbox.headless import run_sandbox_games
+
+    rep = run_sandbox_games(2, game_timeout_s=180)
+    assert len(rep.games) == 2
+    for g in rep.games:
+        assert g.completed, g.reason
+        assert g.result in ("1-0", "0-1", "1/2-1/2")
+    assert rep.rejected_actions == 0, "nenhuma ação ilegal pode chegar ao tabuleiro"
+    assert rep.illegal_moves_sent == 0
+    assert not rep.incidents.get("verification_mismatch")
+    agent_moves = sum(g.agent_moves for g in rep.games)
+    assert rep.verified_moves >= agent_moves - 2  # último lance pode encerrar o jogo antes da verificação
+
+
+def _wait(app, cond, timeout):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_gui_autoplay_then_emergency_stop(qgui):
+    """Abre a janela, ativa o agente (renderização interna), confirma lances e PARA com F12."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from argus.bootstrap import Services
+    from argus.ui.main_window import MainWindow
+
+    services = Services()
+    services.settings.stable_frames = 2
+    win = MainWindow(services)
+    win.resize(1200, 800)
+    win.show()
+    win.goto("sandbox")
+    page = win.sandbox
+    page.source.setCurrentIndex(1)  # renderização interna: não depende de display real
+    page.opp_time.setValue(0.02)
+    page.start_agent()
+    assert page.agent_running
+    ctrl = win.sessions.controller
+    assert ctrl is not None
+    assert _wait(qgui, lambda: ctrl.verified_moves >= 3, 60), "agente não confirmou lances"
+    QTest.keyClick(win, Qt.Key.Key_F12)
+    assert _wait(qgui, lambda: not win.sessions.running, 3)
+    assert ctrl.state == AppState.STOPPED
+    plies = len(page.game.board.move_stack)
+    _wait(qgui, lambda: False, 1.0)
+    assert len(page.game.board.move_stack) <= plies + 1  # nada mais é executado após PARAR
+    assert page.game.stats.rejected_actions == 0
+    # o usuário recupera o controle: pode mover as peças do agente
+    assert page.model.agent_controlled is None
+    win.close()
+
+
+def test_qt_target_clicks_only_own_widget(qgui):
+    from argus.sandbox.game import ClickOutcome, SandboxBoardModel, SandboxGame
+    from argus.ui.components.chess_board_widget import ChessBoardWidget
+    from argus.ui.sandbox_target import QtSandboxTarget
+
+    game = SandboxGame()
+    w = ChessBoardWidget()
+    w.set_model(SandboxBoardModel(game))
+    w.resize(400, 400)
+    w.show()
+    target = QtSandboxTarget(w)
+    out = target.click_squares([chess.E2, chess.E4])
+    assert out == [ClickOutcome.SELECTED, ClickOutcome.MOVED]
+    assert game.board.peek() == chess.Move.from_uci("e2e4")
+    # abort consultado antes de cada clique
+    out2 = target.click_squares([chess.E7, chess.E5], abort=lambda: True)
+    assert out2 == [] and len(game.board.move_stack) == 1
+    w.close()

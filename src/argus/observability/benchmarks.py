@@ -138,7 +138,9 @@ def bench_recognition(
                 b = random_position(rng)
                 orient = Orientation.WHITE_BOTTOM if i % 2 == 0 else Orientation.BLACK_BOTTOM
                 hl = (rng.randrange(64), rng.randrange(64)) if i % 3 else ()
-                img = render_board_rgb(b, size, orient, theme, margin=margin, highlights=hl, coordinates=i % 4 == 0)
+                img = render_board_rgb(
+                    b, size, orient, theme, margin=margin, highlights=hl, coordinates=i % 4 == 0
+                )
                 samples.append((b, orient, img))
             for name, rec, cal in backends:
                 case = RecognitionCase(name, theme, size, cal)
@@ -160,9 +162,13 @@ def bench_recognition(
                         case.rejected += 1
                     if wrong and len(case.failures) < 5:
                         case.failures.append(
-                            {"fen": b.board_fen(), "orientation": str(orient), "wrong_squares": [
-                                chess.SQUARE_NAMES[i] + f":{exp[i]}->{got[i]}" for i in wrong[:8]
-                            ]}  # fmt: skip
+                            {
+                                "fen": b.board_fen(),
+                                "orientation": str(orient),
+                                "wrong_squares": [
+                                    chess.SQUARE_NAMES[i] + f":{exp[i]}->{got[i]}" for i in wrong[:8]
+                                ],
+                            }
                         )
                 cases.append(case)
     return cases
@@ -187,21 +193,32 @@ def bench_fenshot_fixtures(fixture_dir: Path) -> list[dict[str, Any]]:
     rows = []
     for name, s in spec.items():
         bgr = cv2.imread(str(fixture_dir / name))
+        if bgr is None:
+            rows.append({"fixture": name, "ok": False, "error": "não foi possível ler"})
+            continue
         t0 = time.perf_counter()
         obs = rec.observe(np.ascontiguousarray(bgr[:, :, ::-1]))
         ms = (time.perf_counter() - t0) * 1000
         got = obs.raw_piece_placement if obs else None
         ok = got == s["fen"] if s["expect"] == "match" else (obs is None or not obs.reliable)
-        rows.append({
-            "fixture": name, "expect": s["expect"], "ok": ok, "ms_total_with_detection": round(ms, 1),
-            "min_conf": round(obs.confidence, 3) if obs else None,
-            "orientation_detected": str(obs.orientation) if obs else None, "orientation_expected": s["orientation"],
-            "flipped_check": flip_placement(got) if got else None,
-        })  # fmt: skip
+        rows.append(
+            {
+                "fixture": name,
+                "expect": s["expect"],
+                "ok": ok,
+                "ms_total_with_detection": round(ms, 1),
+                "min_conf": round(obs.confidence, 3) if obs else None,
+                "orientation_detected": str(obs.orientation) if obs else None,
+                "orientation_expected": s["orientation"],
+                "flipped_check": flip_placement(got) if got else None,
+            }
+        )
     return rows
 
 
-def bench_engine(times: tuple[float, ...] = (0.1, 0.45, 2.0), positions: int = 6, seed: int = 3) -> list[dict[str, Any]]:
+def bench_engine(
+    times: tuple[float, ...] = (0.1, 0.45, 2.0), positions: int = 6, seed: int = 3
+) -> list[dict[str, Any]]:
     from argus.chess.analysis import AnalysisProfile
     from argus.chess.stockfish_client import EngineOptions, StockfishClient
 
@@ -219,15 +236,24 @@ def bench_engine(times: tuple[float, ...] = (0.1, 0.45, 2.0), positions: int = 6
                 depth.append(a.depth)
                 nps.append(a.nps)
             s = summarize(lat)
-            rows.append({
-                "engine": sf.id_name, "budget_s": t, "multipv": 3, "positions": len(boards),
-                "ms_p50": round(s["p50"], 1), "ms_p95": round(s["p95"], 1),
-                "depth_mean": round(float(np.mean(depth)), 1), "nps_mean": int(np.mean(nps)),
-            })  # fmt: skip
+            rows.append(
+                {
+                    "engine": sf.id_name,
+                    "budget_s": t,
+                    "multipv": 3,
+                    "positions": len(boards),
+                    "ms_p50": round(s["p50"], 1),
+                    "ms_p95": round(s["p95"], 1),
+                    "depth_mean": round(float(np.mean(depth)), 1),
+                    "nps_mean": int(np.mean(nps)),
+                }
+            )
     return rows
 
 
-def bench_capture(backend: str, width: int, height: int, frames: int = 120, fps: float = 1000.0) -> dict[str, Any]:
+def bench_capture(
+    backend: str, width: int, height: int, frames: int = 120, fps: float = 1000.0
+) -> dict[str, Any]:
     """Captura real de uma região do monitor principal (requer display)."""
     from argus.capture.factory import create_capture
     from argus.capture.monitors import list_monitors
@@ -237,7 +263,9 @@ def bench_capture(backend: str, width: int, height: int, frames: int = 120, fps:
     if not mons:
         return {"backend": backend, "error": "nenhum monitor"}
     m = next((x for x in mons if x.primary), mons[0])
-    region = Region(m.monitor_id, m.left + 10, m.top + 10, min(width, m.width - 20), min(height, m.height - 20))
+    region = Region(
+        m.monitor_id, m.left + 10, m.top + 10, min(width, m.width - 20), min(height, m.height - 20)
+    )
     cap = create_capture(backend, region, fps)
     cap.start()
     got = 0
@@ -251,10 +279,14 @@ def bench_capture(backend: str, width: int, height: int, frames: int = 120, fps:
     finally:
         cap.stop()
     return {
-        "backend": cap.name, "region": f"{region.width}x{region.height}", "frames": got,
-        "delivered_fps": round(got / elapsed, 1), "capture_ms_p50": round(met.capture_ms_p50, 2),
-        "capture_ms_p95": round(met.capture_ms_p95, 2), "errors": met.errors,
-    }  # fmt: skip
+        "backend": cap.name,
+        "region": f"{region.width}x{region.height}",
+        "frames": got,
+        "delivered_fps": round(got / elapsed, 1),
+        "capture_ms_p50": round(met.capture_ms_p50, 2),
+        "capture_ms_p95": round(met.capture_ms_p95, 2),
+        "errors": met.errors,
+    }
 
 
 def bench_sandbox(games: int) -> dict[str, Any]:
@@ -281,7 +313,9 @@ def bench_sandbox(games: int) -> dict[str, Any]:
 
 def write_report(out: Path, report: dict[str, Any]) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    (out / "report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
+    )
     rows = report.get("recognition", [])
     if rows:
         with (out / "recognition.csv").open("w", newline="", encoding="utf-8") as f:
@@ -292,7 +326,9 @@ def write_report(out: Path, report: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Benchmarks do ARGUS Chess Vision")
-    ap.add_argument("--suite", default="all", help="all | recognition | fixtures | engine | capture | sandbox")
+    ap.add_argument(
+        "--suite", default="all", help="all | recognition | fixtures | engine | capture | sandbox"
+    )
     ap.add_argument("--out", default="benchmark-results")
     ap.add_argument("--boards", type=int, default=40)
     ap.add_argument("--games", type=int, default=4)
@@ -304,16 +340,21 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])  # renderização SVG
     _ = app
-    suites = {args.suite} if args.suite != "all" else {"recognition", "fixtures", "engine", "capture", "sandbox"}
-    report: dict[str, Any] = {"environment": environment_info(), "method": {
-        "recognition": "posições aleatórias legais (seed fixa) renderizadas com peças cburnett; caixa do tabuleiro "
-                       "conhecida (calibrada); orientação alternada; destaques/coordenadas em parte das amostras; "
-                       "tempo = pré-processamento + inferência + pós-processamento (sem detecção)",
-        "fixtures": "pipeline completo com detecção nas capturas reais do repositório fenshot (MIT)",
-        "engine": "Stockfish via UCI, MultiPV 3, 2 threads, 64 MB, orçamento por tempo",
-        "capture": "região do monitor principal, ritmo livre, frames entregues ao consumidor",
-        "sandbox": "partidas completas no laboratório headless: agente observa pixels e executa por cliques sintéticos",
-    }}  # fmt: skip
+    suites = (
+        {args.suite} if args.suite != "all" else {"recognition", "fixtures", "engine", "capture", "sandbox"}
+    )
+    report: dict[str, Any] = {
+        "environment": environment_info(),
+        "method": {
+            "recognition": "posições aleatórias legais (seed fixa) renderizadas com peças cburnett; caixa do tabuleiro "
+            "conhecida (calibrada); orientação alternada; destaques/coordenadas em parte das amostras; "
+            "tempo = pré-processamento + inferência + pós-processamento (sem detecção)",
+            "fixtures": "pipeline completo com detecção nas capturas reais do repositório fenshot (MIT)",
+            "engine": "Stockfish via UCI, MultiPV 3, 2 threads, 64 MB, orçamento por tempo",
+            "capture": "região do monitor principal, ritmo livre, frames entregues ao consumidor",
+            "sandbox": "partidas completas no laboratório headless: agente observa pixels e executa por cliques sintéticos",
+        },
+    }
     if "recognition" in suites:
         cases = bench_recognition(args.boards)
         report["recognition"] = [c.row() for c in cases]
@@ -339,10 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             report["sandbox"] = {"error": f"{type(exc).__name__}: {exc}"}
     write_report(Path(args.out), report)
-    print(json.dumps({k: v for k, v in report.items() if k != "recognition_failures"}, indent=2, default=str)[:20000])
+    print(
+        json.dumps({k: v for k, v in report.items() if k != "recognition_failures"}, indent=2, default=str)[
+            :20000
+        ]
+    )
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

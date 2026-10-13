@@ -108,12 +108,14 @@ class SessionController:
         self._analysed_ids: set[str] = set()
         self._pending: _Pending | None = None
         self._bad_grid = 0
+        self._calib_warned = False
         self._metadata_requested_for: str | None = None
         self._stable_t0: float | None = None
         self._frames_seen = 0
         self.incidents: Counter[str] = Counter()
         self.stats = {
-            k: RollingStats(200) for k in ("recognition", "inference", "reconcile", "engine", "decision", "execute")
+            k: RollingStats(200)
+            for k in ("recognition", "inference", "reconcile", "engine", "decision", "execute")
         }
         self.recognitions = 0
         self.verified_moves = 0
@@ -141,7 +143,10 @@ class SessionController:
         self._commands.put(("recalibrate", None))
 
     def update_calibration(
-        self, corners: BoardCorners | None = None, orientation: Orientation | None = None, auto_orientation: bool = False
+        self,
+        corners: BoardCorners | None = None,
+        orientation: Orientation | None = None,
+        auto_orientation: bool = False,
     ) -> None:
         self._commands.put(("calibration", (corners, orientation, auto_orientation)))
 
@@ -304,6 +309,9 @@ class SessionController:
             self.gate.reset()
             self.sm.try_to(AppState.CALIBRATING, "nova região")
         elif name == "calibration":
+            corners: BoardCorners | None
+            orientation: Orientation | None
+            auto: bool
             corners, orientation, auto = payload  # type: ignore[misc]
             if corners is not None:
                 self.corners = corners
@@ -316,6 +324,8 @@ class SessionController:
             self.gate.reset()
             self.gate.force_recognition()
         elif name == "initial":
+            placement: str
+            meta: FenMetadata | None
             placement, meta = payload  # type: ignore[misc]
             if meta is None:
                 pos = self.tracker.reset_to_start()
@@ -371,9 +381,12 @@ class SessionController:
         det = self.recognizer.detect(rgb_to_gray(frame.rgb))
         if det is None or not det.plausible or det.min_confidence < 0.5:
             self.incidents["calibration_failed"] += 1
-            self.events.on_message("warning", "Tabuleiro não encontrado na região; ajuste a seleção")
+            if not self._calib_warned:  # avisa uma vez por episódio (evita inundar a UI)
+                self._calib_warned = True
+                self.events.on_message("warning", "Tabuleiro não encontrado na região; ajuste a seleção")
             self.gate.force_recognition()
             return
+        self._calib_warned = False
         self.corners = det.corners
         self.gate.corners = det.corners
         self.gate.reset()
@@ -403,7 +416,9 @@ class SessionController:
             self.corners = None
             self.gate.corners = None
             self.sm.try_to(AppState.ERROR, "tabuleiro perdido; tentando recalibrar")
-            self.events.on_message("error", "Tabuleiro perdido ou ocluído — sugestões suspensas; recalibrando")
+            self.events.on_message(
+                "error", "Tabuleiro perdido ou ocluído — sugestões suspensas; recalibrando"
+            )
             self._calibrate(frame)
         else:
             self.gate.force_recognition()
@@ -469,9 +484,9 @@ class SessionController:
             assert ev.position is not None
             self._on_new_position(ev.position, t_stable)
         else:
-            pos = ev.position
-            if pos is not None and pos.position_id not in self._analysed_ids:
-                self._on_new_position(pos, t_stable)
+            same = ev.position
+            if same is not None and same.position_id not in self._analysed_ids:
+                self._on_new_position(same, t_stable)
             else:
                 self.sm.try_to(AppState.WATCHING, "sem mudança")
 
@@ -557,7 +572,9 @@ class SessionController:
         self.stats["execute"].add((time.perf_counter() - t0) * 1000)
         self.events.on_execution(result)
         if result.status == ExecutionStatus.EXECUTED:
-            self._pending = _Pending(move, current.position_id, time.monotonic() + self.config.verify_timeout_s, t0)
+            self._pending = _Pending(
+                move, current.position_id, time.monotonic() + self.config.verify_timeout_s, t0
+            )
             self.sm.try_to(AppState.VERIFYING, f"aguardando confirmação visual de {move.uci()}")
         elif result.status == ExecutionStatus.ALREADY_EXECUTED:
             self.sm.try_to(AppState.VERIFYING, "lance já executado; aguardando tela")
@@ -573,7 +590,8 @@ class SessionController:
         if ev.new_moves_uci and ev.new_moves_uci[0] == p.move.uci():
             self.verified_moves += 1
             self.events.on_message(
-                "info", f"Lance {p.move.uci()} confirmado na tela em {(time.perf_counter() - p.t0) * 1000:.0f} ms"
+                "info",
+                f"Lance {p.move.uci()} confirmado na tela em {(time.perf_counter() - p.t0) * 1000:.0f} ms",
             )
             self._pending = None
             return
@@ -593,7 +611,8 @@ class SessionController:
             self._arm_executor(False)
             self.sm.try_to(AppState.ERROR, "lance não confirmado visualmente")
             self.events.on_message(
-                "error", f"Lance {p.move.uci()} não apareceu na tela em {self.config.verify_timeout_s:.0f}s; autoplay desarmado"
+                "error",
+                f"Lance {p.move.uci()} não apareceu na tela em {self.config.verify_timeout_s:.0f}s; autoplay desarmado",
             )
 
     # ======================================================== utilidades

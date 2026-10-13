@@ -36,7 +36,9 @@ def main() -> int:
     services.settings.record_frames = bool(args.shots)  # frames estáveis gravados para diagnóstico
     win = MainWindow(services)
     messages: list[str] = []
-    win.sessions.bridge.message.connect(lambda lvl, txt: messages.append(f"{time.monotonic() - t0:6.1f}s [{lvl}] {txt}"))
+    win.sessions.bridge.message.connect(
+        lambda lvl, txt: messages.append(f"{time.monotonic() - t0:6.1f}s [{lvl}] {txt}")
+    )
     win.resize(1280, 860)
     win.show()
     win.goto("sandbox")
@@ -48,7 +50,9 @@ def main() -> int:
     shots_taken = {"n": 0}
 
     def start() -> None:
+        result["agent_start_at_s"] = round(time.monotonic() - t0, 2)
         page.start_agent()
+        result["agent_started_after_s"] = round(time.monotonic() - t0, 2)
         result["source"] = page.agent_msg.text()
 
     def tick() -> None:

@@ -116,7 +116,9 @@ def run_sandbox_games(
     try:
         for i in range(n_games):
             agent = chess.WHITE if i % 2 == 0 else chess.BLACK
-            state["orientation"] = Orientation.WHITE_BOTTOM if agent == chess.WHITE else Orientation.BLACK_BOTTOM
+            state["orientation"] = (
+                Orientation.WHITE_BOTTOM if agent == chess.WHITE else Orientation.BLACK_BOTTOM
+            )
             opponent.set_enabled(False)
             game.new_game(agent)
             model.selected = None
@@ -175,11 +177,8 @@ def run_sandbox_games(
                 )
             )
         report.rejected_actions = game.stats.rejected_actions
-        report.illegal_moves_sent = sum(
-            1 for r in executor.log if r.status.value == "failed"
-        )
+        report.illegal_moves_sent = sum(1 for r in executor.log if r.status.value == "failed")
     finally:
         opponent.stop()
         engine.close()
     return report
-

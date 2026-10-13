@@ -49,4 +49,3 @@ def board_to_pgn(
                     node.set_eval(chess.engine.PovScore(chess.engine.Cp(line.score_cp), chess.WHITE), a.depth)
     exporter = chess.pgn.StringExporter(headers=True, variations=True, comments=True)
     return game.accept(exporter)
-

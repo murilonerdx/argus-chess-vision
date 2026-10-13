@@ -8,7 +8,12 @@ from pathlib import Path
 
 from argus.capture.factory import available_backends
 from argus.chess.analysis import PROFILES, AnalysisProfile
-from argus.chess.stockfish_client import EngineOptions, EngineUnavailableError, StockfishClient, find_stockfish
+from argus.chess.stockfish_client import (
+    EngineOptions,
+    EngineUnavailableError,
+    StockfishClient,
+    find_stockfish,
+)
 from argus.storage.settings import Settings, load_settings, save_settings
 from argus.vision.interfaces import ModelUnavailableError
 from argus.vision.onnx_classifier import OnnxTileClassifier, load_manifest, sha256_file
@@ -70,7 +75,9 @@ class Services:
         try:
             spec = load_manifest()["fenshot-chess-tiles-v2"]
             if self.classifier is not None:
-                items.append(HealthItem("Classificador ONNX", True, f"{spec.name} · SHA256 ok · {spec.license}"))
+                items.append(
+                    HealthItem("Classificador ONNX", True, f"{spec.name} · SHA256 ok · {spec.license}")
+                )
             else:
                 items.append(HealthItem("Classificador ONNX", False, self.model_error))
         except Exception as exc:
