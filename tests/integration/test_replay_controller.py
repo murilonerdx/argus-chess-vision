@@ -143,3 +143,38 @@ def test_autoplay_requires_sandbox_executor(recognizer):
     cap = CallableCapture(lambda: None, (10, 10))
     with pytest.raises(PermissionError):
         ctrl.start(cap, SessionMode.SANDBOX_AUTOPLAY)
+
+
+@pytest.mark.stockfish
+def test_coach_reviews_every_move_live(qgui, recognizer):
+    """Modo treinador: cada lance observado na tela recebe uma avaliação do motor."""
+    from argus.chess.coach import MoveQuality
+    from argus.chess.stockfish_client import EngineOptions, StockfishClient
+
+    final, frames = _frames(qgui, "e4 e5 Qh5 Nc6 Qxf7+ Kxf7 Nf3 d5")
+    cap = RecordedFramesCapture(frames, target_fps=30, hold=24)  # ~0,8 s por posição: dá tempo ao motor
+    engine = StockfishClient(options=EngineOptions(threads=1, hash_mb=16))
+    ctrl = SessionController(
+        recognizer, engine, config=ControllerConfig(stable_frames=2, profile=AnalysisProfile("t", 0.1, 3))
+    )
+    reviews = []
+
+    class L(ControllerListener):
+        def on_move_review(self, review):
+            reviews.append(review)
+
+    ctrl.add_listener(L())
+    ctrl.start(cap, SessionMode.OBSERVE, orientation=Orientation.WHITE_BOTTOM, my_color=chess.WHITE)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 60 and not cap.finished:
+        time.sleep(0.05)
+    time.sleep(1.0)
+    ctrl.stop()
+    engine.close()
+    assert [m.uci() for m in ctrl.tracker.board.move_stack] == [m.uci() for m in final.move_stack]
+    assert [r.ply for r in reviews] == list(range(1, 9))
+    assert all(r.quality != MoveQuality.UNKNOWN for r in reviews)
+    by_san = {r.san: r for r in reviews}
+    assert by_san["Qxf7+"].quality == MoveQuality.BLUNDER  # entrega a dama
+    assert by_san["Kxf7"].quality == MoveQuality.BEST
+    assert ctrl.my_color == chess.WHITE

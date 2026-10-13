@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from argus.chess.coach import MoveReview
 from argus.chess.game_tracker import TrackerEvent
 from argus.domain.types import AppState, BoardObservation, CapturedFrame, ChessPosition, EngineAnalysis
 from argus.execution.base import ExecutionResult
@@ -46,6 +47,7 @@ class ControllerListener:
     def on_execution(self, result: ExecutionResult) -> None: ...
     def on_metrics(self, metrics: MetricsSnapshot) -> None: ...
     def on_needs_metadata(self, obs: BoardObservation) -> None: ...
+    def on_move_review(self, review: MoveReview) -> None: ...
     def on_message(self, level: str, text: str) -> None: ...
 
 
@@ -94,3 +96,6 @@ class ListenerFanout(ControllerListener):
 
     def on_message(self, level: str, text: str) -> None:
         self._call("on_message", level, text)
+
+    def on_move_review(self, review: MoveReview) -> None:
+        self._call("on_move_review", review)

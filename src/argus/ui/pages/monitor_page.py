@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import chess
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
+from argus.chess.coach import MoveQuality, MoveReview, coach_advice
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
 from argus.domain.types import (
     BoardObservation,
@@ -85,6 +89,49 @@ class MonitorPage(QWidget):
         top.addWidget(self.controls)
         root.addLayout(top)
 
+        # -------------------------------------------- treinador (sua cor / sua vez)
+        coach_row = QHBoxLayout()
+        coach_row.addWidget(QLabel("Eu jogo de:"))
+        self.my_color_cb = QComboBox()
+        self.my_color_cb.addItems(["Brancas", "Pretas", "Analisar os dois lados"])
+        self.my_color_cb.setToolTip("Sua cor: o treinador indica o SEU lance e avalia cada jogada")
+        self.my_color_cb.currentIndexChanged.connect(self._color_changed)
+        coach_row.addWidget(self.my_color_cb)
+        self.my_bottom_cb = QCheckBox("Minha cor está embaixo na tela")
+        self.my_bottom_cb.setChecked(True)
+        self.my_bottom_cb.setToolTip(
+            "Trava a orientação: suas peças na parte de baixo do tabuleiro capturado"
+        )
+        self.my_bottom_cb.toggled.connect(lambda _on: self._color_changed())
+        coach_row.addWidget(self.my_bottom_cb)
+        coach_row.addStretch(1)
+        root.addLayout(coach_row)
+        self.coach = QFrame()
+        self.coach.setObjectName("Card")
+        cl0 = QVBoxLayout(self.coach)
+        self.coach_head = QLabel(
+            "Escolha sua cor, selecione a região do tabuleiro e clique em Iniciar análise"
+        )
+        self.coach_head.setStyleSheet("font-size: 18pt; font-weight: 800;")
+        self.coach_head.setWordWrap(True)
+        cl0.addWidget(self.coach_head)
+        self.coach_detail = QLabel("")
+        self.coach_detail.setWordWrap(True)
+        self.coach_detail.setStyleSheet("font-size: 12pt;")
+        cl0.addWidget(self.coach_detail)
+        self.coach_review = QLabel("")
+        self.coach_review.setWordWrap(True)
+        cl0.addWidget(self.coach_review)
+        note = QLabel(
+            "Para jogar contra o computador, treinar ou analisar. Em partidas contra pessoas, "
+            "as plataformas proíbem assistência de motor."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        cl0.addWidget(note)
+        root.addWidget(self.coach)
+        self._last_analysis: EngineAnalysis | None = None
+
         grid = QGridLayout()
         root.addLayout(grid, 1)
 
@@ -147,6 +194,9 @@ class MonitorPage(QWidget):
         el.addWidget(QLabel("Lances"))
         self.moves = MoveList()
         el.addWidget(self.moves, 1)
+        el.addWidget(QLabel("Avaliação de cada jogada"))
+        self.reviews = QListWidget()
+        el.addWidget(self.reviews, 1)
         pgn_btn = QPushButton(icon("file"), "Exportar PGN…")
         pgn_btn.clicked.connect(self._export_pgn)
         el.addWidget(pgn_btn)
@@ -169,7 +219,67 @@ class MonitorPage(QWidget):
         b.execution.connect(self._on_execution)
         b.metrics.connect(self._on_metrics)
         b.message.connect(self._on_message)
+        b.moveReview.connect(self._on_review)
         sessions.runningChanged.connect(self.controls.set_running)
+
+    # -------------------------------------------------------------- treinador
+    def my_color(self) -> chess.Color | None:
+        return [chess.WHITE, chess.BLACK, None][self.my_color_cb.currentIndex()]
+
+    def orientation_lock(self) -> Orientation | None:
+        color = self.my_color()
+        if color is None or not self.my_bottom_cb.isChecked():
+            return None
+        return Orientation.WHITE_BOTTOM if color == chess.WHITE else Orientation.BLACK_BOTTOM
+
+    def _color_changed(self, *_: object) -> None:
+        self.my_bottom_cb.setEnabled(self.my_color() is not None)
+        ctrl = self.sessions.controller
+        if ctrl is not None and self.sessions.running:
+            ctrl.my_color = self.my_color()
+            lock = self.orientation_lock()
+            if lock is not None and lock != ctrl.orientation:
+                ctrl.update_calibration(orientation=lock)
+        self._refresh_coach()
+
+    def _refresh_coach(self) -> None:
+        if self._position is None:
+            return
+        board = chess.Board(self._position.fen)
+        analysis = self._last_analysis
+        if analysis is not None and analysis.position_id != self._position.position_id:
+            analysis = None
+        adv = coach_advice(board, analysis, self.my_color())
+        self.coach_head.setText(adv.headline)
+        extra = f"Avaliação ({'você' if self.my_color() is not None else 'lado a jogar'}): {adv.eval_text}"
+        self.coach_detail.setText(f"{adv.detail}\n{extra}" if adv.detail else extra)
+        color = "#2bd4c4" if adv.my_turn else "#2a333e"
+        self.coach.setStyleSheet(f"QFrame#Card {{ border: 2px solid {color}; border-radius: 10px; }}")
+        self.board.set_arrow(chess.Move.from_uci(adv.arrow_uci) if adv.arrow_uci else None)
+
+    def _on_review(self, r: MoveReview) -> None:
+        colors = {
+            MoveQuality.BEST: "#3fb950",
+            MoveQuality.GOOD: "#8bd17c",
+            MoveQuality.INACCURACY: "#e6b450",
+            MoveQuality.MISTAKE: "#f0883e",
+            MoveQuality.BLUNDER: "#f0564f",
+            MoveQuality.UNKNOWN: "#8b97a5",
+        }
+        num = (r.ply + 1) // 2
+        dots = "." if r.color == chess.WHITE else "…"
+        item = QListWidgetItem(f"{num}{dots} {r.text()}")
+        item.setForeground(QColor(colors[r.quality]))
+        self.reviews.addItem(item)
+        self.reviews.scrollToBottom()
+        mine = self.my_color()
+        if mine is not None and r.color == mine:
+            self.coach_review.setText(
+                f"Seu último lance: <b>{r.san}</b> — {r.quality.value}"
+                + (f" (melhor era {r.best_san})" if r.best_san and r.best_uci != r.move_uci else "")
+            )
+        elif mine is not None:
+            self.coach_review.setText(f"Adversário jogou <b>{r.san}</b> — {r.quality.value}")
 
     # ----------------------------------------------------------------- região
     def set_region(self, region: Region | None) -> None:
@@ -237,6 +347,9 @@ class MonitorPage(QWidget):
         self.engine.clear("…")
         self._sync_text = SYNC_LABELS[SyncStatus.SYNCED]
         self._refresh_info()
+        if board is not None and len(board.move_stack) == 0:
+            self.reviews.clear()
+        self._refresh_coach()
 
     def _refresh_info(self) -> None:
         parts = [getattr(self, "_obs_text", "")]
@@ -250,7 +363,8 @@ class MonitorPage(QWidget):
         if self._position is None or a.position_id != self._position.position_id:
             return
         self.engine.set_analysis(a)
-        self.board.set_arrow(chess.Move.from_uci(a.best_move_uci) if a.best_move_uci else None)
+        self._last_analysis = a
+        self._refresh_coach()
 
     def _on_execution(self, r: ExecutionResult) -> None:
         self._log("info" if r.status.value == "executed" else "warning",

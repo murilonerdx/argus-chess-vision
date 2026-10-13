@@ -28,6 +28,7 @@ import chess
 from argus.capture.base import ThreadedCapture
 from argus.capture.change_detector import GateDecision, StabilityGate
 from argus.chess.analysis import PROFILES, AnalysisProfile
+from argus.chess.coach import MoveReview, review_move
 from argus.chess.fen import START_PLACEMENT, FenMetadata
 from argus.chess.game_tracker import GameTracker, SyncStatus, TrackerEvent
 from argus.chess.stockfish_client import AnalysisService, StockfishClient
@@ -123,6 +124,11 @@ class SessionController:
         self._last_metrics = 0.0
         self.analysis_history: dict[int, EngineAnalysis] = {}  # ply -> análise final (para PGN)
         self.finished_games: list[chess.Board] = []
+        self.my_color: chess.Color | None = None
+        self.reviews: dict[int, MoveReview] = {}  # ply -> avaliação do lance daquele ply
+        self._review_pending: set[int] = set()
+        self._pid_by_ply: dict[int, str] = {}
+        self._latest_by_pid: dict[str, EngineAnalysis] = {}
 
     # ================================================================ API pública
     def add_listener(self, listener: ControllerListener) -> None:
@@ -169,13 +175,17 @@ class SessionController:
         agent_color: chess.Color = chess.WHITE,
         corners: BoardCorners | None = None,
         orientation: Orientation | None = None,
+        my_color: chess.Color | None = None,
     ) -> None:
+        """``my_color``: cor do usuário no modo treinador (None = analisar os dois lados)."""
         if self.running:
             raise RuntimeError("Sessão já em execução; chame stop() antes")
         if mode == SessionMode.SANDBOX_AUTOPLAY and self.executor.name != "local-sandbox":
             raise PermissionError("Autoplay exige o executor do laboratório local")
         self.mode = mode
         self.agent_color = agent_color
+        self.my_color = my_color
+        self._reset_reviews()
         self.capture = capture
         self.corners = corners
         self.orientation = orientation
@@ -334,6 +344,7 @@ class SessionController:
                 pos = self.tracker.reset_from_placement(placement, meta)
             self._metadata_requested_for = None
             self.analysis_history.clear()
+            self._reset_reviews()
             self._on_new_position(pos, None)
         elif name == "engine_result":
             assert isinstance(payload, EngineAnalysis)
@@ -457,6 +468,7 @@ class SessionController:
             # Nenhuma sequência legal volta à posição inicial: é uma nova partida.
             self.finished_games.append(current_board)
             self.analysis_history.clear()
+            self._reset_reviews()
             pos = self.tracker.reset_to_start()
             self._pending = None
             self.events.on_message("info", "Nova partida detectada (posição inicial)")
@@ -483,11 +495,21 @@ class SessionController:
         if ev.new_moves_uci:
             self._verify_pending(ev)
             assert ev.position is not None
+            tracked = self.tracker.board
+            if tracked is not None:
+                n = len(tracked.move_stack)
+                self._review_pending.update(range(n - len(ev.new_moves_uci) + 1, n + 1))
             self._on_new_position(ev.position, t_stable)
         else:
             same = ev.position
             if same is not None and same.position_id not in self._analysed_ids:
                 self._on_new_position(same, t_stable)
+            elif (
+                same is not None
+                and self._analysis_service is not None
+                and not self._has_final(same.position_id)
+            ):
+                self.sm.try_to(AppState.THINKING, "sem mudança; análise em andamento")
             else:
                 self.sm.try_to(AppState.WATCHING, "sem mudança")
 
@@ -497,6 +519,8 @@ class SessionController:
         board = self.tracker.board
         if board is None:
             return
+        self._pid_by_ply[len(board.move_stack)] = pos.position_id
+        self._resolve_reviews()
         if board.is_game_over(claim_draw=False):
             self.sm.try_to(AppState.WATCHING, "partida encerrada")
             self.events.on_message("info", f"Partida encerrada: {board.result(claim_draw=True)}")
@@ -509,11 +533,15 @@ class SessionController:
         self._analysis_service.submit(pos.position_id, board)
         self.sm.try_to(AppState.THINKING, "analisando")
 
+    def _has_final(self, position_id: str) -> bool:
+        return any(a.position_id == position_id for a in self.analysis_history.values())
+
     def _on_engine_result(self, analysis: EngineAnalysis) -> None:
         """Chamado na thread do motor: parciais vão direto à UI; finais passam pelo orquestrador."""
         current = self.tracker.position()
         if current is None or analysis.position_id != current.position_id:
             return  # análise obsoleta
+        self._latest_by_pid[analysis.position_id] = analysis  # melhor esforço p/ avaliar lances
         self.events.on_analysis(analysis)
         if analysis.complete:
             self._commands.put(("engine_result", analysis))
@@ -530,6 +558,7 @@ class SessionController:
         board = self.tracker.board
         if board is not None:
             self.analysis_history[len(board.move_stack)] = analysis
+            self._resolve_reviews()
         if analysis.best_move_uci is None:
             self.sm.try_to(AppState.WATCHING, "sem lance")
             return
@@ -538,6 +567,47 @@ class SessionController:
             self._execute(analysis, current)
         else:
             self.sm.try_to(AppState.WATCHING, "aguardando próximo lance")
+
+    # ====================================================== avaliação de lances
+    def _reset_reviews(self) -> None:
+        self.reviews = {}
+        self._review_pending = set()
+        self._pid_by_ply = {}
+        self._latest_by_pid = {}
+
+    def _analysis_at(self, ply: int) -> EngineAnalysis | None:
+        final = self.analysis_history.get(ply)
+        if final is not None:
+            return final
+        pid = self._pid_by_ply.get(ply)
+        return self._latest_by_pid.get(pid) if pid else None
+
+    def _resolve_reviews(self) -> None:
+        """Avalia cada lance assim que houver análise suficiente de antes e depois dele."""
+        board = self.tracker.board
+        if board is None or not self._review_pending:
+            return
+        n = len(board.move_stack)
+        for p in sorted(self._review_pending):
+            if p < 1 or p > n:
+                self._review_pending.discard(p)
+                continue
+            move = board.move_stack[p - 1]
+            before = self._analysis_at(p - 1)
+            after = self._analysis_at(p)
+            game_over_now = p == n and board.is_game_over(claim_draw=True)
+            in_multipv = before is not None and any(
+                line.moves_uci and line.moves_uci[0] == move.uci() for line in before.lines
+            )
+            if not ((after is not None and after.complete) or game_over_now or p < n or in_multipv):
+                continue  # aguarda a análise da posição resultante
+            board_before = board.copy()
+            for _ in range(n - (p - 1)):
+                board_before.pop()
+            review = review_move(board_before, move, p, before, after)
+            self.reviews[p] = review
+            self._review_pending.discard(p)
+            self.events.on_move_review(review)
 
     # ======================================================== execução local
     def _arm_executor(self, armed: bool) -> None:

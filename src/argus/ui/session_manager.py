@@ -56,6 +56,7 @@ class SessionManager(QObject):
         agent_color: chess.Color = chess.WHITE,
         corners: BoardCorners | None = None,
         orientation: Orientation | None = None,
+        my_color: chess.Color | None = None,
     ) -> SessionController:
         if self.running:
             self.stop()
@@ -77,7 +78,7 @@ class SessionManager(QObject):
         self.started_at = time.time()
         self.paused = False
         try:
-            ctrl.start(capture, mode, agent_color, corners, orientation)
+            ctrl.start(capture, mode, agent_color, corners, orientation, my_color)
         except Exception:
             self._close_engine_async()
             self.controller = None
@@ -128,6 +129,7 @@ class SessionManager(QObject):
             session_id=self.session_id,
             source=f"ARGUS {ctrl.mode.value}",
             analyses=ctrl.analysis_history,
+            reviews=ctrl.reviews,
             metadata_verified=pos.metadata_verified if pos else False,
         )
 

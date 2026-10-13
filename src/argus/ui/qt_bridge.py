@@ -10,6 +10,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
+from argus.chess.coach import MoveReview
 from argus.chess.game_tracker import TrackerEvent
 from argus.domain.types import AppState, BoardObservation, CapturedFrame, ChessPosition, EngineAnalysis
 from argus.execution.base import ExecutionResult
@@ -27,6 +28,7 @@ class QtControllerBridge(QObject):
     metrics = Signal(object)
     needsMetadata = Signal(object)
     message = Signal(str, str)
+    moveReview = Signal(object)
 
     def __init__(self, max_preview_fps: float = 15.0) -> None:
         super().__init__()
@@ -67,5 +69,8 @@ class QtControllerBridge(QObject):
 
             def on_message(self, level: str, text: str) -> None:
                 bridge.message.emit(level, text)
+
+            def on_move_review(self, review: MoveReview) -> None:
+                bridge.moveReview.emit(review)
 
         self.listener = _L()

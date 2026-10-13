@@ -62,12 +62,23 @@ scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório
 5. **PARAR** (botão vermelho sempre visível, **F12**, `Ctrl+Shift+X`, ou o atalho global
    opcional) interrompe captura, análise e autoplay imediatamente e devolve o tabuleiro a você.
 
-### Observar um tabuleiro qualquer (somente análise)
+### Modo treinador: escolha sua cor e receba o lance a cada jogada
 
-**Home → Iniciar análise** (ou **Monitor → Selecionar região**): uma camada transparente cobre
-cada monitor; arraste sobre o tabuleiro, ajuste pelos *handles*/setas e confirme com **Enter**
-(`M` = monitor inteiro, `W` = janela sob o cursor no Windows, `Esc` cancela). Depois **Iniciar
-análise**. Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
+1. **Monitor → "Eu jogo de: Brancas/Pretas"** (deixe marcado "Minha cor está embaixo na tela").
+2. **Selecionar região**: uma camada transparente cobre cada monitor; arraste sobre o tabuleiro,
+   ajuste pelos *handles*/setas e confirme com **Enter** (`M` = monitor inteiro, `W` = janela sob o
+   cursor no Windows, `Esc` cancela).
+3. **Iniciar análise.** A partir daí, em tempo real:
+   * na sua vez: **"SUA VEZ — jogue Cf3 (g1 → f3)"**, seta no tabuleiro, plano dos próximos lances
+     e avaliação do seu ponto de vista;
+   * na vez do adversário: "Vez do adversário — aguardando", com a resposta mais forte dele;
+   * **cada lance** (seu e do adversário) é avaliado: melhor lance · boa · imprecisão · erro ·
+     erro grave, com o melhor lance alternativo; o PGN exportado sai anotado (`?!`, `?`, `??`).
+
+"Analisar os dois lados" mostra o melhor lance de quem estiver na vez. Use contra o computador,
+em treino ou análise — em partidas contra pessoas as plataformas proíbem assistência de motor.
+
+### Detalhes da observação Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
 passant — nada disso é inventado a partir da imagem. Orientação é detectada com confiança e pode
 ser invertida no Monitor.
 

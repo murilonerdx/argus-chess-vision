@@ -1,7 +1,8 @@
-"""E2E em display real (Xvfb/Windows): seleciona a região ARRASTANDO o mouse no overlay sobre uma
-janela "externa" que mostra um tabuleiro, inicia a observação (MSS/DXcam), confere que só aquele
-retângulo é capturado, que a posição é reconhecida e analisada, e que um lance feito na janela
-externa é detectado. Modo somente análise (sem executor).
+"""E2E em display real (Xvfb/Windows) do modo treinador: escolhe "Eu jogo de: Brancas", seleciona a
+região ARRASTANDO o mouse no overlay sobre uma janela "externa" com um tabuleiro, inicia a
+observação (MSS/DXcam) e confere: só aquele retângulo é capturado; o painel diz "SUA VEZ — jogue …"
+na minha vez e "Vez do adversário" na dele; cada lance feito na janela externa é detectado e
+avaliado. Modo somente análise (nenhum clique é executado).
 
 Uso: xvfb-run -a -s "-screen 0 2400x1100x24" python tests/e2e/gui_observe_region.py
 """
@@ -10,7 +11,6 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 
 import chess
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -49,11 +49,16 @@ def main() -> int:
     win.move(0, 0)
     win.show()
     win.goto("monitor")
-    result: dict = {"messages": []}
+    win.monitor.my_color_cb.setCurrentIndex(0)  # "Eu jogo de: Brancas"
+    win.monitor.my_bottom_cb.setChecked(True)
+    result: dict = {"messages": [], "coach": []}
+
+    def snap_coach(tag: str) -> None:
+        result["coach"].append(f"{tag}: {win.monitor.coach_head.text()} | {win.monitor.coach_detail.text()}")
+
     win.sessions.bridge.message.connect(lambda lvl, t: result["messages"].append(f"[{lvl}] {t}"))
     frames: list = []
     win.sessions.bridge.frame.connect(frames.append)
-    t0 = time.monotonic()
 
     def select() -> None:
         win.select_region()
@@ -72,10 +77,11 @@ def main() -> int:
         result["region"] = None if r is None else [r.left, r.top, r.width, r.height, r.monitor_id]
         win.start_observation()
 
-    def play_external_move() -> None:
-        board.push_san("e4")
+    def play(san: str) -> None:
+        snap_coach(f"antes de {san}")
+        board.push_san(san)
         paint()
-        result["external_move_at_s"] = round(time.monotonic() - t0, 2)
+        result.setdefault("external_moves", []).append(san)
 
     def finish() -> None:
         if frames and len(sys.argv) > 1:
@@ -86,6 +92,10 @@ def main() -> int:
             print(
                 "tops", [w.objectName() or type(w).__name__ for w in app.topLevelWidgets() if w.isVisible()]
             )
+        snap_coach("final")
+        result["reviews"] = [win.monitor.reviews.item(i).text() for i in range(win.monitor.reviews.count())]
+        if len(sys.argv) > 2:
+            win.grab().save(sys.argv[2])
         ctrl = win.sessions.controller
         tracked = ctrl.tracker.board if ctrl else None
         result.update(
@@ -104,16 +114,23 @@ def main() -> int:
         app.quit()
 
     QTimer.singleShot(1000, select)
-    QTimer.singleShot(6000, play_external_move)
-    QTimer.singleShot(11000, finish)
+    QTimer.singleShot(6000, lambda: play("e4"))
+    QTimer.singleShot(9000, lambda: play("e5"))
+    QTimer.singleShot(12000, finish)
     app.exec()
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     r = result.get("region") or [0, 0, 0, 0]
+    coach = result.get("coach", [])
     ok = (
-        result.get("tracked_moves") == ["e2e4"]
+        result.get("tracked_moves") == ["e2e4", "e7e5"]
         and result.get("frame_shapes") == [(r[3], r[2], 3)]
-        and result.get("last_analysis_fen", "").startswith("rnbqkbnr/pppppppp/8/8/4P3")
+        and result.get("last_analysis_fen", "").startswith("rnbqkbnr/pppp1ppp/8/4p3/4P3")
         and result.get("state_after_stop") == "stopped"
+        and len(coach) == 3
+        and "SUA VEZ — jogue" in coach[0]  # posição inicial, eu sou as Brancas
+        and "Vez do adversário" in coach[1]  # depois do meu e4
+        and "SUA VEZ — jogue" in coach[2]  # depois do e5 do adversário
+        and len(result.get("reviews", [])) == 2
     )
     print("RESULTADO:", "OK" if ok else "FALHOU")
     return 0 if ok else 1

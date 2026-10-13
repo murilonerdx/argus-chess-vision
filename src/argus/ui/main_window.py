@@ -244,7 +244,11 @@ class MainWindow(QMainWindow):
             capture = start_with_fallback(s.capture_backend, region, s.target_fps)
             capture.stop()
             self.sessions.start(
-                capture, SessionMode.OBSERVE, f"tela {region.width}x{region.height} ({capture.name})"
+                capture,
+                SessionMode.OBSERVE,
+                f"tela {region.width}x{region.height} ({capture.name})",
+                orientation=self.monitor.orientation_lock(),
+                my_color=self.monitor.my_color(),
             )
         except Exception as exc:
             log.exception("Falha ao iniciar observação")

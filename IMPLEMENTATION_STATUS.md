@@ -35,6 +35,8 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | Template matching (baseline) | `vision/templates.py` | ✅ | benchmark | — |
 | Detector de oclusão | `vision/recognizer.py` | ✅ | ADR 0006 + teste | medir em capturas reais com cursor/setas |
 | Orientação com confiança + correção manual | `chess/fen.py`, Monitor | ✅ | testes; botão "Inverter orientação" | — |
+| **Modo treinador**: "Eu jogo de" Brancas/Pretas, "SUA VEZ — jogue X" com seta/plano/avaliação, vez do adversário com a resposta mais forte | `chess/coach.py`, `ui/pages/monitor_page.py` | ✅ | `tests/unit/test_coach.py`; E2E Xvfb `gui_observe_region.py` (SUA VEZ → vez do adversário → SUA VEZ com lances feitos em outra janela) | validar no Windows |
+| Avaliação de cada lance (melhor/boa/imprecisão/erro/erro grave) + PGN anotado | `chess/coach.py`, controlador | ✅ | `test_coach_reviews_every_move_live` (Qxf7+?? classificado como erro grave com Stockfish real) | — |
 | Metadados manuais (lado/roque/ep), nunca inventados | `ui/dialogs/metadata_dialog.py`, `chess/game_tracker.py` | ✅ | testes negativos | — |
 | Reconciliação legal / rastreamento / ressincronização | `chess/legal_reconciler.py`, `chess/game_tracker.py` | ✅ | 20+ casos | — |
 | Stockfish UCI assíncrono | `chess/stockfish_client.py` | ✅ (Stockfish 16, Linux) | testes reais | testar Stockfish 17.x no Windows |
@@ -56,7 +58,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: 95 testes (unitários, integração, E2E offscreen, desempenho) — todos passando.
+* `pytest`: 107 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.
@@ -78,10 +80,12 @@ seleção que cruza monitores (deve ser recusada com mensagem), atalho global, D
 
 ## Problemas conhecidos / limitações honestas
 
-* **Falha intermitente não identificada:** 1 execução completa da suíte (de ~22 nesta sessão)
-  terminou com "1 failed, 97 passed"; a saída foi truncada e o teste não foi identificado. Não
-  reproduziu em 21 execuções seguintes (completas e focadas nos testes sensíveis a tempo). Se
-  ocorrer no CI, o `-ra` do pytest nomeará o teste — investigar antes de marcar como estável.
+* **Falha intermitente — causa encontrada e corrigida:** logo após a calibração o mesmo frame era
+  reconhecido de novo e o estado voltava a "observando" com o Stockfish ainda calculando
+  (reproduzido 4/12; após a correção 0/12). Testes que dependiam da força do motor em 0,1 s foram
+  trocados por casos inequívocos.
+* Lances muito rápidos (antes de o motor terminar a posição anterior) podem sair como
+  "sem análise" — por projeto, nunca se inventa avaliação.
 
 * A CNN classifica casa a casa; um oclusor que cubra a casa inteira de forma uniforme e
   idêntica ao fundo seria indistinguível — a reconciliação legal impede ações nesse caso.

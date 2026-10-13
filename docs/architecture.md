@@ -35,7 +35,7 @@ Verificação: o próximo frame estável precisa mostrar o lance (timeout → ER
 | `domain/types.py` | `Region`, `CapturedFrame`, `ObservedSquare`, `BoardObservation`, `ChessPosition`, `EngineAnalysis`, `AppState` — todos `frozen` |
 | `capture/` | `CaptureProvider` (`start/stop/set_region/get_frame/get_metrics`), DXcam, MSS, replay/interno, monitores físicos, portão de estabilidade |
 | `vision/` | port do fenshot (`board_locator`, `grid`), `OnnxTileClassifier` (manifesto + SHA256), `TemplateMatchClassifier`, `BoardRecognizer` |
-| `chess/` | FEN/orientação/restrições, `LegalReconciler`, `GameTracker`, `StockfishClient`/`AnalysisService`, perfis, PGN |
+| `chess/` | FEN/orientação/restrições, `LegalReconciler`, `GameTracker`, `StockfishClient`/`AnalysisService`, perfis, PGN, treinador (`coach.py`: instrução por cor e avaliação de cada lance) |
 | `execution/` | `ActionExecutor`, `NoOpExecutor` (padrão), `LocalSandboxExecutor`, `SafetyGuard`, transformações de coordenadas |
 | `orchestrator/` | `SessionController`, `StateMachine` (12 estados da spec), eventos |
 | `sandbox/` | tabuleiro do laboratório (modelo clique-clique, render SVG, adversário Stockfish, runner headless) |
