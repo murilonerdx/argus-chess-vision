@@ -121,6 +121,11 @@ class MainWindow(QMainWindow):
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
             lay.addWidget(page)
+            if page is self.sandbox:
+                # O tabuleiro observado pela tela nunca pode ficar fora da área visível por rolagem;
+                # apenas o painel lateral do laboratório rola.
+                self.stack.addWidget(inner)
+                continue
             wrap = QScrollArea()  # telas pequenas/alto DPI: rola em vez de forçar janela enorme
             wrap.setWidgetResizable(True)
             wrap.setFrameShape(QFrame.Shape.NoFrame)

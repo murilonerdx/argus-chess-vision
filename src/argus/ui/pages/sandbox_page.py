@@ -14,16 +14,19 @@ import chess
 import chess.pgn
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
+from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -155,7 +158,14 @@ class SandboxPage(QWidget):
         exp.clicked.connect(self._export_selected)
         hl.addWidget(exp)
         side.addWidget(hist_box, 1)
-        root.addLayout(side, 2)
+        side_host = QWidget()
+        side_host.setLayout(side)
+        side_scroll = QScrollArea()
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        side_scroll.setWidget(side_host)
+        side_scroll.setMinimumWidth(340)
+        root.addWidget(side_scroll, 2)
 
         self.game.add_listener(self._game_changed_threadsafe)
         self._dirty = False
@@ -251,6 +261,7 @@ class SandboxPage(QWidget):
         self.board.setFixedSize(self.board.size())
         try:
             if self.source.currentIndex() == 0:
+                self._require_board_visible()
                 region = self._board_region()
                 capture = start_with_fallback(self.settings.capture_backend, region, self.settings.target_fps)
                 capture.stop()  # o controlador inicia a captura
@@ -298,6 +309,22 @@ class SandboxPage(QWidget):
         except Exception as exc:
             self.agent_msg.setText(f"Adversário Stockfish indisponível ({exc}); jogue você pelo outro lado.")
             self.opponent = None
+
+    def _require_board_visible(self) -> None:
+        """Captura de tela só faz sentido se o tabuleiro inteiro estiver visível na janela."""
+        r = self.board.board_rect().toAlignedRect()
+        visible = self.board.visibleRegion()
+        if not self.board.isVisible() or not QRegion(r).subtracted(visible).isEmpty():
+            raise RuntimeError(
+                "o tabuleiro não está totalmente visível — aumente a janela ou use a renderização interna"
+            )
+        win = self.board.window()
+        top_left = self.board.mapTo(win, r.topLeft())
+        bottom_right = self.board.mapTo(win, r.bottomRight())
+        if not (win.rect().contains(top_left) and win.rect().contains(bottom_right)):
+            raise RuntimeError(
+                "o tabuleiro está fora da janela — aumente a janela ou use a renderização interna"
+            )
 
     def _unlock_board(self) -> None:
         self.board.setMinimumSize(240, 240)

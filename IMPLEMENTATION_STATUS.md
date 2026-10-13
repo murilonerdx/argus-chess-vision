@@ -1,0 +1,88 @@
+# Estado da implementação
+
+Atualizado em 2026-10-13. Legenda: ✅ implementado e verificado aqui · 🟡 implementado, **não
+validado** nesta infraestrutura (Linux, sem GPU, sem desktop Windows) · ⬜ não iniciado.
+"Verificado" significa teste automatizado ou execução registrada — nunca suposição.
+
+Infraestrutura de desenvolvimento: Linux x86-64, 4 vCPUs, Python 3.12, sem GPU. Display real
+simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pela rede.
+
+## Marcos
+
+| Marco | Estado | Evidência |
+|---|---|---|
+| M0 scaffold/auditoria/CI | ✅ | `pyproject.toml` + `uv.lock`, `docs/research/open_source_audit.md`, `THIRD_PARTY_NOTICES.md`, workflows em `.github/workflows/` (não executados no GitHub nesta sessão) |
+| M1 seleção/captura | ✅ Linux/Xvfb · 🟡 Windows/DXcam | `tests/e2e/gui_observe_region.py` (arrasto no overlay → MSS captura exatamente 424×424 a 15 FPS, p50 1,8 ms) |
+| M2 reconhecimento | ✅ | paridade com goldens do fenshot; 8/8 capturas reais upstream; 100% por casa no benchmark sintético; 2 baselines comparados |
+| M3 acompanhamento | ✅ | reconciliação legal (captura, roques, en passant, promoção/sub-promoção, 2 lances perdidos), replay documentado → PGN idêntico |
+| M4 Stockfish | ✅ | MultiPV, perfis, cancelamento < 1 s, watchdog, reinício após `SIGKILL`, descarte de posição obsoleta |
+| M5 laboratório/agente | ✅ | partidas completas via captura de tela real (MSS/Xvfb) e laço headless de 100 partidas — ver `docs/benchmarks.md` |
+| M6 treinamento | ⬜ (decisão) | não justificado pela evidência — `docs/training.md` |
+| M7 distribuição | 🟡 | `packaging/argus.spec`, `scripts/package.ps1`, `build-windows.yml`; build `.exe` não gerado aqui (sem Windows) |
+
+## Funcionalidades
+
+| Área | Arquivo(s) | Estado | Evidência / observação | Próxima ação |
+|---|---|---|---|---|
+| Overlay de seleção (arrasto, handles, setas, crosshair, coordenadas físicas, M=monitor) | `ui/components/region_overlay.py` | ✅ | E2E Xvfb; `test_region_overlay_builds_regions` | validar em Windows 125–200% e monitores com origem negativa |
+| Seleção por janela (tecla W) | idem | 🟡 | Win32 `DwmGetWindowAttribute`; sem teste | validar no Windows |
+| DPI por monitor / coordenadas negativas | `execution/coordinate_transform.py`, `capture/monitors.py` | ✅ lógica · 🟡 Windows real | testes unitários com dpr 1,5 e origem negativa | E2E no Windows multi-monitor |
+| Captura MSS | `capture/mss_provider.py` | ✅ | E2E Xvfb 15–20 FPS | — |
+| Captura DXcam | `capture/dxcam_provider.py` | 🟡 | lógica de output/coordenadas testada com DXcam **simulado**; fallback automático para MSS | executar `scripts\test.ps1` + `gui_observe_region.py` no Windows |
+| Portão de estabilidade + descarte de frames obsoletos | `capture/change_detector.py`, `capture/base.py` | ✅ | testes unitários (`frames_dropped`, latest-only) | — |
+| Detector de grade (port fenshot) | `vision/board_locator.py` | ✅ | cantos idênticos ao golden | — |
+| CNN ONNX (fenshot v2) + manifesto SHA256 | `vision/onnx_classifier.py`, `models/` | ✅ | paridade + hash; modelo adulterado é recusado | avaliar honi05 quando o HF estiver acessível |
+| Template matching (baseline) | `vision/templates.py` | ✅ | benchmark | — |
+| Detector de oclusão | `vision/recognizer.py` | ✅ | ADR 0006 + teste | medir em capturas reais com cursor/setas |
+| Orientação com confiança + correção manual | `chess/fen.py`, Monitor | ✅ | testes; botão "Inverter orientação" | — |
+| Metadados manuais (lado/roque/ep), nunca inventados | `ui/dialogs/metadata_dialog.py`, `chess/game_tracker.py` | ✅ | testes negativos | — |
+| Reconciliação legal / rastreamento / ressincronização | `chess/legal_reconciler.py`, `chess/game_tracker.py` | ✅ | 20+ casos | — |
+| Stockfish UCI assíncrono | `chess/stockfish_client.py` | ✅ (Stockfish 16, Linux) | testes reais | testar Stockfish 17.x no Windows |
+| PGN com tags e avaliações | `chess/pgn.py` | ✅ | replay → PGN → reimportação idêntica | — |
+| Máquina de 12 estados | `orchestrator/state_machine.py` | ✅ | testes | — |
+| Início/pausa/retomada/parada imediata | `orchestrator/controller.py` | ✅ | STOP durante cálculo de 20 s em < 1,5 s; F12 na GUI | — |
+| Executor do laboratório + travas + idempotência | `execution/*` | ✅ | testes negativos (alvo arbitrário, position_id velho, turno, confiança…) | — |
+| Verificação visual pós-lance | controlador | ✅ | "Lance … confirmado na tela em ~120 ms" | — |
+| Laboratório (tabuleiro, adversário, promoção, contador, replay, export PGN) | `sandbox/*`, `ui/pages/sandbox_page.py` | ✅ | E2E | — |
+| Reposicionar captura se a janela do laboratório mover | `sandbox_page.py` (`eventFilter`) | ✅ (Xvfb) | `gui_sandbox_screen_capture.py --move-window`: janela movida no 7º meio-lance, região seguiu, partida concluída sem rejeições | validar no Windows com WM real |
+| Atalho global de emergência | `ui/hotkeys.py` | 🟡 | parser testado; `RegisterHotKey` não executado (Linux) | validar no Windows |
+| Estúdio de visão (top-2, patches, correção, comparar, salvar opt-in) | `ui/pages/vision_page.py` | ✅ | teste GUI offscreen | — |
+| Benchmarks (página + CLI, JSON/CSV) | `observability/benchmarks.py` | ✅ | `docs/benchmarks/` | rodar no Windows-alvo |
+| Histórico SQLite, preferências JSON, logs com rotação | `storage/*`, `observability/logger.py` | ✅ | testes | — |
+| Tema claro | `ui/styles/theme.py` | ✅ (seleção em Configurações) | inspeção visual apenas | — |
+| QML / visual "produto final", animações | — | ⬜ | Widgets + QSS (ADR 0001) | iterar design |
+| Lichess Bot API | — | ⬜ | fora do MVP | — |
+| Notebooks Colab | — | ⬜ | não justificado (`docs/training.md`) | — |
+
+## Testes executados nesta infraestrutura
+
+* `pytest`: unitários, integração e E2E (offscreen) — todos passando (ver contagem no commit/CI).
+* `ruff check`, `ruff format --check`, `mypy` — sem erros.
+* `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
+* `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.
+* `scripts/sandbox_loop.py --games 100` — ver `docs/benchmarks.md`.
+
+## Pendente por falta de desktop Windows (como reproduzir)
+
+```powershell
+scripts\bootstrap.ps1 -InstallStockfish
+scripts\test.ps1 -Fixtures
+uv run python tests\e2e\gui_observe_region.py       # mantenha a tela livre; usa DXcam
+uv run python tests\e2e\gui_sandbox_screen_capture.py
+scripts\benchmark.ps1 -Games 100
+scripts\package.ps1; dist\ARGUS\ARGUS.exe --smoke-test
+```
+
+Verificar: escalas 100/125/150/200%, monitor secundário à esquerda/acima (origem negativa),
+seleção que cruza monitores (deve ser recusada com mensagem), atalho global, DXcam vs MSS.
+
+## Problemas conhecidos / limitações honestas
+
+* A CNN classifica casa a casa; um oclusor que cubra a casa inteira de forma uniforme e
+  idêntica ao fundo seria indistinguível — a reconciliação legal impede ações nesse caso.
+* Temas/peças muito diferentes dos vistos no treino do fenshot (ex.: conjunto "horsey") são
+  **rejeitados** por baixa confiança em vez de lidos errado; não há modelo próprio ainda.
+* Tabuleiros 3D/perspectiva não são suportados (sem retificação por homografia).
+* Promoção ambígua com probabilidades divididas fica "incerta" até estabilizar (por projeto).
+* O laboratório com captura de tela exige o tabuleiro inteiramente visível (o agente se recusa a
+  iniciar caso contrário); outra janela cobrindo o tabuleiro suspende as sugestões até ele voltar.

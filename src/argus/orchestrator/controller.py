@@ -304,7 +304,8 @@ class SessionController:
             return
         if name == "recalibrate":
             self.corners = None
-            self.orientation = None
+            if self.tracker.status == SyncStatus.UNSYNCED:
+                self.orientation = None  # partida em andamento mantém a orientação já travada
             self.gate.corners = None
             self.gate.reset()
             self.sm.try_to(AppState.CALIBRATING, "nova região")

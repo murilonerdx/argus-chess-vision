@@ -21,6 +21,7 @@ def main() -> int:
     ap.add_argument("--max-seconds", type=float, default=240)
     ap.add_argument("--shots", default="")
     ap.add_argument("--source", type=int, default=0, help="0 = captura de tela, 1 = renderização interna")
+    ap.add_argument("--move-window", action="store_true", help="move a janela no meio da partida")
     args = ap.parse_args()
 
     from argus.bootstrap import Services
@@ -63,6 +64,10 @@ def main() -> int:
             win.grab().save(f"{args.shots}/gui_sandbox_{shots_taken['n']}.png")
             win.stack.widget(1).grab().save(f"{args.shots}/gui_monitor_{shots_taken['n']}.png")
             shots_taken["n"] += 1
+        if args.move_window and not result.get("moved") and page.game.stats.agent_moves >= 4:
+            result["moved"] = True
+            win.move(win.x() + 140, win.y() + 60)  # a região de captura deve seguir o tabuleiro
+            result["moved_at_ply"] = len(page.game.board.move_stack)
         over = page.game.stats.games_finished >= 1
         if over or el > args.max_seconds:
             board, _, _ = page.game.snapshot()
@@ -77,6 +82,7 @@ def main() -> int:
                 verified_moves=ctrl.verified_moves if ctrl else 0,
                 incidents=dict(ctrl.incidents) if ctrl else {},
                 capture_backend=ctrl.capture.name if ctrl and ctrl.capture else None,
+                final_region=str(ctrl.capture.region) if ctrl and ctrl.capture else None,
                 metrics=ctrl.metrics().__dict__ if ctrl else {},
                 pgn=str(hist[0]) if hist else "",
                 messages=messages[-40:],
