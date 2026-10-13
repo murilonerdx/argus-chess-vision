@@ -18,7 +18,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | M4 Stockfish | ✅ | MultiPV, perfis, cancelamento < 1 s, watchdog, reinício após `SIGKILL`, descarte de posição obsoleta |
 | M5 laboratório/agente | ✅ | partidas completas via captura de tela real (MSS/Xvfb) e laço headless de 100 partidas — ver `docs/benchmarks.md` |
 | M6 treinamento | ⬜ (decisão) | não justificado pela evidência — `docs/training.md` |
-| M7 distribuição | 🟡 | `packaging/argus.spec`, `scripts/package.ps1`, `build-windows.yml`; build `.exe` não gerado aqui (sem Windows) |
+| M7 distribuição | 🟡 | `packaging/argus.spec` validado gerando build **Linux** onedir (377 MB; `ARGUS --smoke-test` encontrou modelo com SHA256 ok, ativos e Stockfish); `.exe` Windows via `scripts/package.ps1`/`build-windows.yml` **não gerado aqui** |
 
 ## Funcionalidades
 
