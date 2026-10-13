@@ -54,5 +54,7 @@ def fetch(dest: Path) -> int:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dest", default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/external/fenshot"))
+    ap.add_argument(
+        "--dest", default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/external/fenshot")
+    )
     raise SystemExit(1 if fetch(Path(ap.parse_args().dest)) else 0)

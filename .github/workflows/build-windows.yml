@@ -1,0 +1,24 @@
+name: build-windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Smoke do executável
+        shell: pwsh
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: ./dist/ARGUS/ARGUS.exe --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARGUS-windows-x64
+          path: |
+            dist/ARGUS-windows-x64.zip
+            dist/SHA256SUMS.txt

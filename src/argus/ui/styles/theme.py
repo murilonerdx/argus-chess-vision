@@ -91,6 +91,7 @@ QPushButton:disabled {{ color: {p.muted}; background: {p.surface}; }}
 QPushButton#Primary {{ background: {p.accent}; color: {p.accent_text}; border: none; font-weight: 600; }}
 QPushButton#Primary:disabled {{ background: {p.border}; color: {p.muted}; }}
 QPushButton#Danger {{ background: {p.danger}; color: white; border: none; font-weight: 700; }}
+QPushButton#Danger:disabled {{ background: {p.surface2}; color: {p.muted}; border: 1px solid {p.border}; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
   background: {p.surface2}; border: 1px solid {p.border}; border-radius: 6px; padding: 4px 6px; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {p.accent}; }}

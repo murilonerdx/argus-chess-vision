@@ -12,12 +12,14 @@ from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -115,10 +117,14 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(services)
         for page in (self.home, self.monitor, self.sandbox, self.vision, self.engine, self.history, self.bench,
                      self.settings_page):  # fmt: skip
-            wrap = QWidget()
-            lay = QVBoxLayout(wrap)
+            inner = QWidget()
+            lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
             lay.addWidget(page)
+            wrap = QScrollArea()  # telas pequenas/alto DPI: rola em vez de forçar janela enorme
+            wrap.setWidgetResizable(True)
+            wrap.setFrameShape(QFrame.Shape.NoFrame)
+            wrap.setWidget(inner)
             self.stack.addWidget(wrap)
         self.nav.currentRowChanged.connect(self._goto)
         self.nav.setCurrentRow(0)

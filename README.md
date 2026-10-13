@@ -1,1 +1,124 @@
-# ARGUS
+# ARGUS Chess Vision
+
+Agente visual **local-first** para Windows: observa **somente** a região da tela que você
+selecionar, reconstrói o tabuleiro com uma CNN ONNX em CPU, acompanha a partida com
+`python-chess` validando cada transição por lances legais e consulta o **Stockfish** para
+recomendações. A execução automática de lances existe **apenas no Laboratório local** — um
+tabuleiro do próprio aplicativo — e cada lance executado é confirmado visualmente.
+
+> Sem nuvem, sem conta, sem API paga, sem LLM no laço crítico, sem GPU obrigatória.
+> **Não use para obter ajuda em partidas contra humanos.** Ver
+> [docs/security_and_fair_play.md](docs/security_and_fair_play.md).
+
+Estado detalhado (o que foi validado e o que não foi): [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+
+---
+
+## Instalação no Windows 10/11 (x64)
+
+Pré-requisitos: Git e PowerShell. O resto o script instala.
+
+```powershell
+git clone https://github.com/murilonerdx/eyedrex.git
+cd eyedrex
+powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+```
+
+O `bootstrap.ps1` instala o [uv](https://docs.astral.sh/uv/), o Python 3.12, todas as
+dependências travadas em `uv.lock` (PySide6, ONNX Runtime, OpenCV, python-chess, MSS, DXcam…),
+verifica o SHA256 do modelo e mostra a saúde dos componentes.
+
+### Stockfish (necessário para recomendações e para o laboratório)
+
+O Stockfish é um programa GPLv3 separado e **não** vem embutido. Escolha uma opção:
+
+1. **Automática (opt-in):**
+   `powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -InstallStockfish`
+   baixa o release oficial `sf_17.1` (AVX2) para `.\engines\` e imprime o SHA256 para você
+   conferir na [página de releases](https://github.com/official-stockfish/Stockfish/releases).
+   Se seu CPU não tiver AVX2, passe `-StockfishUrl` com o arquivo `x86-64-sse41-popcnt`.
+2. **Manual:** baixe em <https://stockfishchess.org/download/>, extraia e aponte o caminho na
+   página **Motor** do app (ou defina `ARGUS_STOCKFISH=C:\caminho\stockfish.exe`).
+
+O app procura, nesta ordem: caminho configurado → `ARGUS_STOCKFISH` → `engines\` (repositório ou
+pasta de dados) → `PATH` → `Program Files`. Sem Stockfish, o reconhecimento funciona e a Home
+indica o componente ausente.
+
+## Executar
+
+```powershell
+scripts\dev.ps1                 # ou: uv run argus
+scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório
+```
+
+### Fluxo de 60 segundos (laboratório)
+
+1. **Laboratório** (barra lateral) → escolha a cor do agente e o nível do adversário Stockfish.
+2. Em *Observação*, mantenha **"Captura de tela desta região (DXcam/MSS)"** — o agente vai
+   enxergar os pixels reais do tabuleiro na tela — ou use "Renderização interna" em VMs/RDP.
+3. **Ativar agente**. Veja no **Monitor**: preview da captura com a grade, posição reconstruída
+   com confiança por casa, FEN, avaliação/MultiPV, lances, FPS e latências.
+4. O agente joga, cada lance aparece como *"Lance … confirmado na tela em N ms"*.
+5. **PARAR** (botão vermelho sempre visível, **F12**, `Ctrl+Shift+X`, ou o atalho global
+   opcional) interrompe captura, análise e autoplay imediatamente e devolve o tabuleiro a você.
+
+### Observar um tabuleiro qualquer (somente análise)
+
+**Home → Iniciar análise** (ou **Monitor → Selecionar região**): uma camada transparente cobre
+cada monitor; arraste sobre o tabuleiro, ajuste pelos *handles*/setas e confirme com **Enter**
+(`M` = monitor inteiro, `W` = janela sob o cursor no Windows, `Esc` cancela). Depois **Iniciar
+análise**. Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
+passant — nada disso é inventado a partir da imagem. Orientação é detectada com confiança e pode
+ser invertida no Monitor.
+
+Outras entradas: **Abrir imagem** (Estúdio de visão: 64 predições com top-2, correção manual,
+comparação CNN × templates, salvar exemplo opt-in) e **Importar PGN** (replay no laboratório).
+
+## Testes, lint e benchmarks
+
+```powershell
+scripts\test.ps1             # ruff + mypy + pytest (offscreen)
+scripts\test.ps1 -Fast       # sem as partidas completas
+scripts\test.ps1 -Fixtures   # também baixa as capturas reais do fenshot (commit fixo + SHA256)
+scripts\benchmark.ps1 -Games 100   # reconhecimento, motor, captura e laço de 100 partidas
+scripts\package.ps1          # build PyInstaller onedir + zip + SHA256SUMS
+```
+
+Linux (desenvolvimento/CI): `uv sync && QT_QPA_PLATFORM=offscreen uv run pytest`; o E2E com
+captura de tela real roda com `xvfb-run -a uv run python tests/e2e/gui_sandbox_screen_capture.py`.
+
+Resultados medidos: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Como funciona
+
+```
+região da tela → DXcam/MSS (10–20 FPS, buffer de 2, descarta obsoletos)
+ → portão de estabilidade (só reconhece após N frames sem mudança)
+ → grade 8×8 (port do detector do fenshot) → 64 tiles → CNN ONNX (1 batch, ~10 ms)
+ → detector de oclusão → reconciliação com sucessores legais (python-chess)
+ → Stockfish (processo UCI, cancelável, MultiPV) → [laboratório] executor seguro → verificação visual
+```
+
+Detalhes: [docs/architecture.md](docs/architecture.md) · decisões em [docs/decisions/](docs/decisions/)
+· auditoria de projetos em [docs/research/open_source_audit.md](docs/research/open_source_audit.md).
+
+## Estrutura
+
+```
+src/argus/   app, bootstrap, domain, capture, vision, chess, execution, orchestrator,
+             sandbox, observability, storage, ui
+models/      chess-tiles-v2.onnx (fenshot, MIT) + manifest.json (SHA256)
+assets/      peças SVG cburnett
+tests/       unit, integration, e2e (+ fixtures)
+scripts/     bootstrap/dev/test/benchmark/package (.ps1), fetch_fixtures, sandbox_loop
+docs/        arquitetura, ADRs, auditoria, benchmarks, segurança, treinamento
+```
+
+Dados locais (preferências, histórico SQLite, logs, gravações opt-in) ficam em
+`%LOCALAPPDATA%\argus\ARGUS Chess Vision` (sobrescreva com `ARGUS_DATA_DIR`).
+
+## Licença
+
+Código do ARGUS: MIT. Atenção: o app importa **python-chess (GPL-3.0)**, então **binários
+distribuídos** são GPL-3.0; PySide6 é LGPL-3.0; Stockfish é GPL-3.0 e não é embutido. Ver
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Peças: Colin M.L. Burnett (BSD).
