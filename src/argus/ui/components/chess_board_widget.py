@@ -10,10 +10,11 @@ Modos:
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 
 import chess
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -49,6 +50,14 @@ class ChessBoardWidget(QWidget):
         self.confidences: list[float] | None = None  # 64, ordem a1..h8
         self.highlights: tuple[int, ...] = ()
         self.arrows: list[BoardArrow] = []
+        # animação do último lance (somente no modo exibição; o tabuleiro do laboratório não anima
+        # porque é observado pela visão)
+        self.animate = False
+        self.anim_ms = 180
+        self._anim: tuple[chess.Piece, int, int, float] | None = None
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._anim_tick)
         self.show_confidence = False
         self.coordinates = False
         self.last_click_outcome: ClickOutcome | None = None
@@ -78,9 +87,16 @@ class ChessBoardWidget(QWidget):
         confidences: list[float] | None = None,
         last_move: chess.Move | None = None,
     ) -> None:
+        prev = self.board
         self.board = board.copy(stack=False)
         if orientation is not None:
             self.orientation = orientation
+        if self.animate and last_move is not None:
+            piece = self.board.piece_at(last_move.to_square)
+            moved = prev.piece_at(last_move.from_square)
+            if piece is not None and moved is not None and prev.board_fen() != self.board.board_fen():
+                self._anim = (piece, last_move.from_square, last_move.to_square, time.monotonic())
+                self._anim_timer.start()
         self.confidences = confidences
         self.highlights = (last_move.from_square, last_move.to_square) if last_move else ()
         self.update()
@@ -101,6 +117,12 @@ class ChessBoardWidget(QWidget):
         self.update()
 
     # ------------------------------------------------------------- geometria
+    def _anim_tick(self) -> None:
+        if self._anim is None or (time.monotonic() - self._anim[3]) * 1000 >= self.anim_ms:
+            self._anim = None
+            self._anim_timer.stop()
+        self.update()
+
     def board_rect(self) -> QRectF:
         side = float(min(self.width(), self.height()))
         return QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
@@ -179,8 +201,19 @@ class ChessBoardWidget(QWidget):
             if self.model.promotion is not None:
                 self._paint_promotion(p, rect, board.turn)
         else:
+            anim = self._anim
             paint_board(p, rect, self.board, self.orientation, theme, highlights=self.highlights,
-                        coordinates=self.coordinates)  # fmt: skip
+                        coordinates=self.coordinates, hidden_square=anim[2] if anim else None)  # fmt: skip
+            if anim is not None:
+                piece, frm, to, t0 = anim
+                k = min(1.0, (time.monotonic() - t0) * 1000 / self.anim_ms)
+                k = 1 - (1 - k) ** 3  # desacelera no fim
+                a, b = self.square_center(frm), self.square_center(to)
+                c = QPointF(a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k)
+                sq = rect.width() / 8
+                _piece_renderers("cburnett")[piece.symbol()].render(
+                    p, QRectF(c.x() - sq / 2, c.y() - sq / 2, sq, sq)
+                )
             if self.show_confidence and self.confidences is not None:
                 self._paint_confidence(p, rect)
         if self.arrows:

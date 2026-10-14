@@ -26,8 +26,10 @@ from PySide6.QtWidgets import (
 from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveQuality, MoveReview, coach_advice, line_cp_white, pov
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
+from argus.chess.narration import narrate
 from argus.chess.openings import book_if_ready
 from argus.chess.plan import Plan, PlanProgress, PlanStatus, PlanTracker, Verdict, verdict
+from argus.chess.summary import summarize
 from argus.domain.types import (
     BoardObservation,
     CapturedFrame,
@@ -51,6 +53,8 @@ from argus.ui.components.common import (
 from argus.ui.components.eval_chart import ChartMarker, EvalChart
 from argus.ui.icons import icon
 from argus.ui.session_manager import SessionManager
+from argus.ui.sounds import play as play_sound
+from argus.ui.sounds import sound_for
 
 SYNC_LABELS = {
     SyncStatus.UNSYNCED: "não sincronizado (informe metadados)",
@@ -144,6 +148,10 @@ class MonitorPage(QWidget):
         self.coach_review = QLabel("")
         self.coach_review.setWordWrap(True)
         cl0.addWidget(self.coach_review)
+        self.narr_lbl = QLabel("")
+        self.narr_lbl.setWordWrap(True)
+        self.narr_lbl.setStyleSheet("font-size: 12pt; font-style: italic;")
+        cl0.addWidget(self.narr_lbl)
         self.opening_lbl = QLabel("")
         self.opening_lbl.setWordWrap(True)
         self.opening_lbl.setToolTip("Livro de aberturas do Lichess (CC0): nomes e linhas conhecidas")
@@ -206,6 +214,7 @@ class MonitorPage(QWidget):
         pl = QVBoxLayout(pos_box)
         self.board = ChessBoardWidget()
         self.board.show_confidence = True
+        self.board.animate = True
         pl.addWidget(self.board, 1)
         row = QHBoxLayout()
         self.conf_cb = QCheckBox("Confiança por casa")
@@ -470,6 +479,31 @@ class MonitorPage(QWidget):
         self._refresh_coach()
         self._refresh_openings(board if board is not None else shown)
         self._refresh_plan()
+        self._narrate_and_summarize(board)
+
+    # ------------------------------------------------------ narração e resumo
+    def _narrate_and_summarize(self, board: chess.Board | None) -> None:
+        if board is None or not board.move_stack:
+            self.narr_lbl.setText("")
+            return
+        before = board.copy()
+        last = before.pop()
+        book = book_if_ready()
+        named = book.name_of(board) if book is not None else None
+        text = narrate(before, last, opening=named.label() if named else None)
+        self.narr_lbl.setText(text)
+        settings = self.sessions.services.settings
+        play_sound(sound_for(before.san(last)), settings.sounds_enabled)
+        if board.is_game_over(claim_draw=True):
+            ctrl = self.sessions.controller
+            try:
+                reviews = dict(ctrl.reviews) if ctrl is not None else {}
+            except RuntimeError:
+                reviews = {}
+            summary = summarize(reviews, board.result(claim_draw=True))
+            for line in summary.lines:
+                self._log("info", line)
+            self.coach_review.setText("<b>Resumo</b><br>" + "<br>".join(summary.lines))
 
     # ----------------------------------------------------------------- plano
     def _perspective(self) -> chess.Color:

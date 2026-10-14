@@ -14,11 +14,13 @@ Tabuleiro só deste app; nada é clicado em outras janelas.
 from __future__ import annotations
 
 import logging
+import threading
 
 import chess
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QGroupBox,
@@ -35,21 +37,25 @@ from PySide6.QtWidgets import (
 from argus.chess.analysis import AnalysisProfile
 from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveReview, line_cp_white, pov, review_move
+from argus.chess.minigames import guess_points, plan_challenge
 from argus.chess.openings import book_if_ready
 from argus.chess.plan import Plan
 from argus.chess.stockfish_client import AnalysisService, StockfishClient
 from argus.domain.types import EngineAnalysis, Orientation
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
+from argus.storage.progress import ACHIEVEMENTS, ProgressStore
 from argus.ui.components.candidates_panel import CandidatesPanel, candidate_color
 from argus.ui.components.chess_board_widget import BoardArrow, ChessBoardWidget
 from argus.ui.components.eval_chart import ChartMarker, EvalChart
 from argus.ui.session_manager import SessionManager
+from argus.ui.sounds import play as play_sound
 
 log = logging.getLogger(__name__)
 
 
 class _EngineBridge(QObject):
     result = Signal(object)  # EngineAnalysis (thread do motor -> thread da UI)
+    human = Signal(str, object)  # fen, {uci: prob} da rede Maia
 
 
 class PlannerPage(QWidget):
@@ -67,6 +73,11 @@ class PlannerPage(QWidget):
         self._submitted: str | None = None
         self._bridge = _EngineBridge()
         self._bridge.result.connect(self._on_result)
+        self._bridge.human.connect(self._on_human)
+        self._maia: object = None
+        self._maia_busy = False
+        self._maia_pending: str | None = None
+        self.guess_score = 0
 
         root = QHBoxLayout(self)
         left = QVBoxLayout()
@@ -114,8 +125,18 @@ class PlannerPage(QWidget):
         self.my_color_cb.addItems(["Brancas", "Pretas"])
         self.my_color_cb.currentIndexChanged.connect(lambda _i: self._refresh())
         me_row.addWidget(self.my_color_cb)
+        self.guess_cb = QCheckBox("Adivinhe o lance")
+        self.guess_cb.setToolTip(
+            "Esconde as opções na SUA vez: jogue o lance que acha melhor e ganhe 3 pontos se for o melhor "
+            "do motor, 1 se estiver entre os 3 primeiros"
+        )
+        self.guess_cb.toggled.connect(lambda _on: self._refresh())
+        me_row.addWidget(self.guess_cb)
         me_row.addStretch(1)
         side.addLayout(me_row)
+        self.guess_lbl = QLabel("")
+        self.guess_lbl.setWordWrap(True)
+        side.addWidget(self.guess_lbl)
 
         self.verdict = QFrame()
         self.verdict.setObjectName("Card")
@@ -149,6 +170,12 @@ class PlannerPage(QWidget):
         self.cands.selected.connect(lambda _u: self._paint_arrows())
         self.cands.playRequested.connect(self._play_uci)
         side.addWidget(self.cands, 2)
+        self.human_lbl = QLabel("")
+        self.human_lbl.setWordWrap(True)
+        self.human_lbl.setToolTip(
+            "Rede Maia (CSSLab): probabilidade de uma pessoa de ~1500 no Lichess jogar cada lance nesta posição"
+        )
+        side.addWidget(self.human_lbl)
 
         known_box = QGroupBox("Jogadas conhecidas (livro de aberturas)")
         kl = QVBoxLayout(known_box)
@@ -171,6 +198,12 @@ class PlannerPage(QWidget):
         )
         self.plan_btn.clicked.connect(self.send_plan)
         plan_row.addWidget(self.plan_btn)
+        self.challenge_btn = QPushButton("Desafio do plano")
+        self.challenge_btn.setToolTip(
+            "O bot (melhor lance do motor) tenta sair do seu plano em cada lance do adversário"
+        )
+        self.challenge_btn.clicked.connect(self.challenge_plan)
+        plan_row.addWidget(self.challenge_btn)
         self.plan_msg = QLabel("")
         self.plan_msg.setObjectName("Muted")
         self.plan_msg.setWordWrap(True)
@@ -258,6 +291,94 @@ class PlannerPage(QWidget):
 
     def _user_moved(self) -> None:
         self.redo.clear()
+        if not self.guess_cb.isChecked():
+            return
+        board, last, _ = self.game.snapshot()
+        if last is None:
+            return
+        before = board.copy()
+        before.pop()
+        if before.turn != self.my_color():
+            return
+        a = self.cache.get(before.fen())
+        cands = build_candidates(before, a) if a is not None and a.complete else ()
+        res = guess_points(cands, last.uci(), before.san(last))
+        self.guess_score += res.points
+        extra = ""
+        progress = self._progress()
+        if progress is not None and res.points:
+            total = progress.bump("guess_points", res.points)
+            if total >= 10 and progress.unlock("guess10"):
+                extra = f" · 🏆 {ACHIEVEMENTS['guess10'][0]}"
+        self.guess_lbl.setText(f"<b>Adivinhe o lance</b>: {res.text} · placar {self.guess_score}{extra}")
+        play_sound("good" if res.points else "bad", self.services.settings.sounds_enabled)
+
+    def _progress(self) -> ProgressStore | None:
+        if not hasattr(self, "_progress_store"):
+            try:
+                self._progress_store: ProgressStore | None = ProgressStore()
+            except Exception:
+                self._progress_store = None
+        return self._progress_store
+
+    def challenge_plan(self) -> None:
+        board, _, _ = self.game.snapshot()
+        moves = tuple(m.uci() for m in self._line_moves(board))
+        res = plan_challenge(self.start_fen, moves, self.my_color(), self.cache)
+        text = res.text()
+        progress = self._progress()
+        complete = res.survived and res.total and res.checked == res.total
+        if complete and progress is not None and progress.unlock("plan_survived"):
+            text += f" 🏆 {ACHIEVEMENTS['plan_survived'][0]}"
+        self.plan_msg.setText(text)
+
+    # ------------------------------------------------------------- humanos (Maia)
+    def _ask_human(self, board: chess.Board) -> None:
+        if board.is_game_over():
+            self.human_lbl.setText("")
+            return
+        if self._maia is None:
+            from argus.chess.maia import MaiaClient, MaiaUnavailableError
+
+            try:
+                self._maia = MaiaClient(1500)
+            except MaiaUnavailableError:
+                self._maia = False
+        if self._maia is False:
+            return
+        fen = board.fen()
+        if self._maia_busy:
+            self._maia_pending = fen
+            return
+        self._maia_busy = True
+        client = self._maia
+
+        def work() -> None:
+            try:
+                probs = client.policy(chess.Board(fen))  # type: ignore[attr-defined]
+            except Exception:
+                log.exception("Maia falhou")
+                probs = {}
+            self._bridge.human.emit(fen, probs)
+
+        threading.Thread(target=work, name="argus-maia", daemon=True).start()
+
+    def _on_human(self, fen: str, probs: dict[str, float]) -> None:
+        self._maia_busy = False
+        board, _, _ = self.game.snapshot()
+        if self._maia_pending is not None:
+            pending, self._maia_pending = self._maia_pending, None
+            if pending == board.fen() and pending != fen:
+                self._ask_human(board)
+                return
+        if fen != board.fen() or not probs:
+            return
+        if self.guess_cb.isChecked() and board.turn == self.my_color():
+            self.human_lbl.setText("<i>Humanos ~1500: escondido no Adivinhe o lance</i>")
+            return
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:5]
+        parts = [f"{board.san(chess.Move.from_uci(u))} {p * 100:.0f}%" for u, p in top]
+        self.human_lbl.setText("<b>Humanos ~1500 jogam aqui:</b> " + " · ".join(parts))
 
     def _play_uci(self, uci: str) -> None:
         mv = chess.Move.from_uci(uci)
@@ -387,6 +508,7 @@ class PlannerPage(QWidget):
         self._refresh_engine_views(board)
         self._refresh_chart(board)
         self._pump()
+        self._ask_human(board)
 
     def _review_last(self, board: chess.Board) -> MoveReview | None:
         if not self._line_moves(board):
@@ -408,7 +530,10 @@ class PlannerPage(QWidget):
             self.board.set_arrows([])
             return
         mine = board.turn == self.my_color()
-        if a is None:
+        hide = self.guess_cb.isChecked() and mine
+        if hide:
+            self.cands.clear("Adivinhe o lance: faça a sua jogada; as opções aparecem depois.")
+        elif a is None:
             self.cands.clear("Calculando…")
         else:
             cands = build_candidates(board, a, openings=book_if_ready())
@@ -444,7 +569,13 @@ class PlannerPage(QWidget):
             if not a.complete:
                 parts.append("<i>(calculando…)</i>")
         self.verdict_detail.setText("<br>".join(parts))
-        self.reply_btn.setEnabled(a is not None and a.best_move_uci is not None)
+        if hide:
+            parts = [
+                "Sua vez: qual é o melhor lance?"
+                + ("" if a is not None and a.complete else " (motor calculando…)")
+            ]
+            self.verdict_detail.setText("<br>".join(parts))
+        self.reply_btn.setEnabled(a is not None and a.best_move_uci is not None and not hide)
         self.complete_btn.setEnabled(a is not None and bool(a.lines))
         self._paint_arrows()
 
@@ -523,6 +654,9 @@ class PlannerPage(QWidget):
         self.plan_msg.setText(f"Plano enviado ao Monitor: {plan.label}")
 
     def shutdown(self) -> None:
+        maia, self._maia = self._maia, False
+        if maia not in (None, False):
+            maia.close()  # type: ignore[attr-defined]
         if self.service is not None:
             self.service.stop()
             self.service = None

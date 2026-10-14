@@ -126,3 +126,70 @@ def _check_counterplay(qgui, mon) -> None:
     assert _wait(qgui, lambda: "Sicilian Defense" in mon.opening_lbl.text(), 10), mon.opening_lbl.text()
     assert _wait(qgui, lambda: len(mon.chart.points) >= 3, 20)
     assert mon.chart.promised == (0, 30)
+
+
+def test_planner_guess_mode_challenge_and_humans(qgui):
+    from argus.bootstrap import Services
+    from argus.chess.maia import available_ratings
+    from argus.ui.main_window import MainWindow
+
+    win = MainWindow(Services())
+    win.resize(1400, 950)
+    win.show()
+    win.goto("planner")
+    p = win.planner
+    try:
+        p.guess_cb.setChecked(True)
+        # na SUA vez as opções ficam escondidas
+        assert _wait(
+            qgui,
+            lambda: p.cache.get(chess.STARTING_FEN) is not None and p.cache[chess.STARTING_FEN].complete,
+            30,
+        )
+        p._refresh()
+        assert p.cands.candidates == () and "Adivinhe" in p.cands.hint.text()
+        best = p.cache[chess.STARTING_FEN].best_move_uci
+        assert p.game.push(chess.Move.from_uci(best), by_agent=False)
+        p._user_moved()
+        assert "+3" in p.guess_lbl.text() and p.guess_score == 3
+        # vez do adversário: opções visíveis de novo
+        assert _wait(qgui, lambda: len(p.cands.candidates) >= 2, 30)
+        # desafio de um plano curto (o motor calcula a linha toda para o gráfico)
+        board, _, _ = p.game.snapshot()
+        reply = p.cache.get(board.fen())
+        assert _wait(qgui, lambda: p.cache.get(board.fen()) is not None and p.cache[board.fen()].complete, 30)
+        reply = p.cache[board.fen()]
+        p.game.push(chess.Move.from_uci(reply.best_move_uci), by_agent=False)
+        assert _wait(qgui, lambda: len(p._line_evals(p.game.snapshot()[0])) == 3, 40)
+        p.challenge_plan()
+        assert "sobreviveu" in p.plan_msg.text()
+        if 1500 in available_ratings():
+            assert _wait(qgui, lambda: "Humanos ~1500" in p.human_lbl.text(), 20), p.human_lbl.text()
+    finally:
+        p.shutdown()
+        win.close()
+
+
+def test_monitor_narrates_and_summarizes(qgui):
+    from argus.bootstrap import Services
+    from argus.domain.types import ChessPosition
+    from argus.ui.main_window import MainWindow
+
+    win = MainWindow(Services())
+    win.show()
+    mon = win.monitor
+    try:
+        b = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4")
+        b.push_san("Qxf7#")
+        mon._narrate_and_summarize(b)
+        assert "Xeque-mate!" in mon.narr_lbl.text()
+        assert "Resumo" in mon.coach_review.text() and "Resultado: 1-0" in mon.coach_review.text()
+        # animação do lance no tabuleiro do Monitor
+        mon._on_position(ChessPosition("p1", chess.STARTING_FEN, True, 1))
+        after = chess.Board()
+        after.push_san("e4")
+        mon._on_position(ChessPosition("p2", after.fen(), True, 2, last_move_uci="e2e4"))
+        assert mon.board._anim is not None
+        assert _wait(qgui, lambda: mon.board._anim is None, 2)
+    finally:
+        win.close()

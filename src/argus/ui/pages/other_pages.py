@@ -425,6 +425,9 @@ class SettingsPage(QWidget):
         self.record = QCheckBox("Gravar frames estáveis das sessões (opt-in, local)")
         self.record.setChecked(s.record_frames)
         g.addRow(self.record)
+        self.sounds = QCheckBox("Sons de lance, xeque e fim de partida (Windows)")
+        self.sounds.setChecked(s.sounds_enabled)
+        g.addRow(self.sounds)
         wipe = QPushButton("Apagar gravações agora")
         wipe.clicked.connect(self._wipe)
         g.addRow(wipe)
@@ -460,6 +463,7 @@ class SettingsPage(QWidget):
         s.emergency_hotkey_enabled = self.hotkey_on.isChecked()
         s.emergency_hotkey = self.hotkey.text().strip() or "Ctrl+Alt+F12"
         s.record_frames = self.record.isChecked()
+        s.sounds_enabled = self.sounds.isChecked()
         s.theme = self.theme.currentText()
         self.services.save()
         self.msg.setText("Salvo. Algumas opções valem a partir da próxima sessão.")

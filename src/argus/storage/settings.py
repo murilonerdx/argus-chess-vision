@@ -47,6 +47,7 @@ class Settings:
     emergency_hotkey_enabled: bool = False
     emergency_hotkey: str = "Ctrl+Alt+F12"
     record_frames: bool = False  # gravação opt-in
+    sounds_enabled: bool = True  # sons de lance (Windows)
     theme: str = "dark"
     sandbox_theme: str = "brown"
     sandbox_agent_color: str = "white"
