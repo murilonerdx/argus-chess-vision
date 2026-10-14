@@ -40,6 +40,7 @@ from argus.ui.icons import icon
 from argus.ui.pages.monitor_page import MonitorPage
 from argus.ui.pages.other_pages import BenchmarkPage, EnginePage, HistoryPage, HomePage, SettingsPage
 from argus.ui.pages.planner_page import PlannerPage
+from argus.ui.pages.play_page import PlayPage
 from argus.ui.pages.sandbox_page import SandboxPage
 from argus.ui.pages.vision_page import VisionPage
 from argus.ui.session_manager import SessionManager
@@ -52,6 +53,7 @@ PAGES = [
     ("monitor", "Monitor", "monitor"),
     ("planner", "Planejador", "plan"),
     ("sandbox", "Laboratório", "sandbox"),
+    ("play", "Jogar & Treinar", "trophy"),
     ("vision", "Visão", "eye"),
     ("engine", "Motor", "engine"),
     ("history", "Histórico", "history"),
@@ -115,12 +117,13 @@ class MainWindow(QMainWindow):
         self.monitor = MonitorPage(self.sessions)
         self.planner = PlannerPage(self.sessions)
         self.sandbox = SandboxPage(self.sessions)
+        self.play = PlayPage(self.sessions)
         self.vision = VisionPage(services)
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
         self.settings_page = SettingsPage(services)
-        for page in (self.home, self.monitor, self.planner, self.sandbox, self.vision, self.engine, self.history, self.bench,
+        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.vision, self.engine, self.history, self.bench,
                      self.settings_page):  # fmt: skip
             inner = QWidget()
             lay = QVBoxLayout(inner)
@@ -178,6 +181,8 @@ class MainWindow(QMainWindow):
             self.history.refresh()
         if PAGES[row][0] == "home":
             self.home.refresh()
+        if PAGES[row][0] == "play":
+            self.play.refresh()
 
     def goto(self, key: str) -> None:
         self.nav.setCurrentRow([k for k, _, _ in PAGES].index(key))
@@ -344,6 +349,7 @@ class MainWindow(QMainWindow):
         self.sessions.stop()
         self.sandbox.shutdown()
         self.planner.shutdown()
+        self.play.shutdown()
         if self._hotkey is not None:
             self._hotkey.stop()
         self.services.save()

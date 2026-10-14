@@ -172,3 +172,23 @@ class SessionManager(QObject):
             )
         except Exception:
             log.exception("Falha ao salvar sessão")
+        self._learn_from_observed_game(ctrl)
+
+    def _learn_from_observed_game(self, ctrl: SessionController) -> None:
+        """Monitor com a sua cor definida: seus erros viram exercícios e o Rival aprende seus lances."""
+        board = ctrl.tracker.board
+        if ctrl.mode != SessionMode.OBSERVE or ctrl.my_color is None or board is None or not board.move_stack:
+            return
+        try:
+            from argus.storage.progress import ProgressStore
+
+            progress = ProgressStore()
+            reviews = dict(ctrl.reviews)
+            n = progress.add_puzzles_from_game(
+                board, reviews, dict(ctrl.analysis_history), ctrl.my_color, "Monitor"
+            )
+            progress.record_human_moves(board, ctrl.my_color, reviews)
+            if n:
+                self.bridge.message.emit("info", f"{n} exercício(s) dos seus erros em Jogar & Treinar")
+        except Exception:
+            log.exception("Falha ao registrar exercícios")
