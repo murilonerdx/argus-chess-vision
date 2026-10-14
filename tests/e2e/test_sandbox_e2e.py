@@ -172,7 +172,7 @@ def test_gui_you_choose_mode_executes_selected_candidate(qgui):
     page.opp_time.setValue(0.02)
     page.color.setCurrentIndex(0)
     page.agent_level.setCurrentIndex(page.agent_level.findData("manual"))
-    assert not page.agent_style.isEnabled()
+    assert not page.agent_pers.isEnabled() and not page.natural.isEnabled()
     page.start_agent()
     ctrl = win.sessions.controller
     assert ctrl is not None and ctrl.config.manual_choice and ctrl.config.move_policy is None

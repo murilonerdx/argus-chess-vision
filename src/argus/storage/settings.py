@@ -56,6 +56,12 @@ class Settings:
     sandbox_opponent_level: str = "convencional"  # LEVELS ou "skill" (Skill Level nativo)
     sandbox_learning: bool = True
     sandbox_agent_style: str = "equilibrado"  # argus.chess.strength.PlayStyle
+    sandbox_agent_strength: int = 50  # força 0–100 quando o nível é "personalizada"
+    sandbox_opponent_strength: int = 45
+    sandbox_agent_personality: str = "equilibrado"
+    sandbox_opponent_personality: str = "equilibrado"
+    sandbox_natural: bool = True
+    sandbox_adaptive: bool = False
     last_region: RegionProfile | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

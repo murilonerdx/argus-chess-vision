@@ -39,15 +39,24 @@ from argus.capture.factory import start_with_fallback
 from argus.capture.monitors import list_monitors
 from argus.capture.replay_provider import CallableCapture
 from argus.chess.candidates import build_candidates, style_options
-from argus.chess.strength import LEVELS, STYLE_LABELS, MovePolicy, PlayStyle, level
+from argus.chess.coach import MoveReview
+from argus.chess.fen import FenMetadata
+from argus.chess.narration import narrate
+from argus.chess.openings import book_if_ready
+from argus.chess.personality import PERSONALITIES, personality
+from argus.chess.strength import LEVELS, PRESET_VALUES, MovePolicy, level, strength_from_value
+from argus.chess.summary import summarize
 from argus.domain.types import EngineAnalysis, Orientation, Region
 from argus.execution.coordinate_transform import build_mapping
 from argus.execution.local_sandbox import LocalSandboxExecutor
 from argus.orchestrator.controller import SessionMode
+from argus.sandbox.bots import CUSTOM_KEY, bot_name, close_policy, level_options, level_value, make_policy
+from argus.sandbox.clock import STARTS, TIME_CONTROLS, fmt_clock, start_board
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.opponent import StockfishOpponent
 from argus.sandbox.render import THEMES, render_board_rgb
 from argus.storage.learning import LearningStore, agent_acpl
+from argus.storage.progress import ProgressStore, adapt_strength, initial_bot_rating
 from argus.ui.components.candidates_panel import CandidatesPanel
 from argus.ui.components.chess_board_widget import ChessBoardWidget
 from argus.ui.components.common import StartStopControl, StatusChip
@@ -63,9 +72,21 @@ MANUAL_KEY = "manual"  # agente executa o lance que você escolher entre os cand
 def _level_label(key: str) -> str:
     if key in LEVELS:
         return LEVELS[key].label
+    if key.startswith("forca-"):
+        return f"Força {key.split('-')[1]}"
+    if key.startswith("maia-"):
+        return f"Maia {key.split('-')[1]}"
     return {SKILL_KEY: "Stockfish (Skill Level)", "humano": "Humano", MANUAL_KEY: "Você escolhe"}.get(
         key, key
     )
+
+
+def _slider(value: int) -> QSlider:
+    sl = QSlider(Qt.Orientation.Horizontal)
+    sl.setRange(0, 100)
+    sl.setValue(value)
+    sl.setPageStep(5)
+    return sl
 
 
 class SandboxPage(QWidget):
@@ -79,12 +100,20 @@ class SandboxPage(QWidget):
         self.opponent: StockfishOpponent | None = None
         self.agent_running = False
         self._run_levels: tuple[str, str] = ("super", "convencional")
-        self._finished: list[tuple[chess.Board, chess.Color]] = []
+        self._finished: list[tuple[chess.Board, chess.Color, str]] = []
+        self._agent_policy: object = None
+        self._last_narrated = -1
+        self._narr_rng = __import__("random").Random()
         try:
             self.learning: LearningStore | None = LearningStore()
         except Exception:
             log.exception("Aprendizado do laboratório indisponível (SQLite)")
             self.learning = None
+        try:
+            self.progress: ProgressStore | None = ProgressStore()
+        except Exception:
+            log.exception("Progresso local indisponível (SQLite)")
+            self.progress = None
         root = QHBoxLayout(self)
 
         left = QVBoxLayout()
@@ -121,13 +150,27 @@ class SandboxPage(QWidget):
         self.opp_kind.addItems(["Stockfish", "Humano (você)"])
         gf.addRow("Adversário", self.opp_kind)
         self.opp_level = QComboBox()
-        for key, lv in LEVELS.items():
-            self.opp_level.addItem(lv.label, key)
-        self.opp_level.addItem(_level_label(SKILL_KEY), SKILL_KEY)
+        for label, key in level_options(include_skill=True):
+            self.opp_level.addItem(label, key)
         idx = self.opp_level.findData(self.settings.sandbox_opponent_level)
         self.opp_level.setCurrentIndex(max(0, idx))
         self.opp_level.currentIndexChanged.connect(self._levels_changed)
         gf.addRow("Nível do adversário", self.opp_level)
+        self.opp_strength = _slider(self.settings.sandbox_opponent_strength)
+        self.opp_strength.valueChanged.connect(self._levels_changed)
+        self.opp_strength_lbl = QLabel("")
+        gf.addRow(self.opp_strength_lbl, self.opp_strength)
+        self.opp_pers = QComboBox()
+        for key, pers in PERSONALITIES.items():
+            self.opp_pers.addItem(pers.label, key)
+            self.opp_pers.setItemData(
+                self.opp_pers.count() - 1, pers.description, Qt.ItemDataRole.ToolTipRole
+            )
+        self.opp_pers.setCurrentIndex(
+            max(0, self.opp_pers.findData(self.settings.sandbox_opponent_personality))
+        )
+        self.opp_pers.currentIndexChanged.connect(self._levels_changed)
+        gf.addRow("Estilo do adv.", self.opp_pers)
         self.skill = QSpinBox()
         self.skill.setRange(0, 20)
         self.skill.setValue(self.settings.sandbox_opponent_skill)
@@ -136,7 +179,20 @@ class SandboxPage(QWidget):
         self.opp_time.setRange(0.01, 5.0)
         self.opp_time.setSingleStep(0.05)
         self.opp_time.setValue(self.settings.sandbox_opponent_time_s)
-        gf.addRow("Tempo do adversário (s)", self.opp_time)
+        gf.addRow("Tempo do adv. (s)", self.opp_time)
+        self.start_kind = QComboBox()
+        self.start_kind.addItems(list(STARTS))
+        self.start_kind.setToolTip(
+            "Vantagem: o AGENTE joga sem a peça. Chess960: posição sorteada, sem roque."
+        )
+        gf.addRow("Início", self.start_kind)
+        self.time_ctrl = QComboBox()
+        self.time_ctrl.addItems(list(TIME_CONTROLS))
+        self.time_ctrl.setToolTip(
+            "Com relógio, os bots pensam mais (busca real do motor) quando têm mais tempo e erram mais "
+            "com pouco tempo. Não há espera artificial."
+        )
+        gf.addRow("Relógio", self.time_ctrl)
         self.theme = QComboBox()
         self.theme.addItems(list(THEMES))
         self.theme.setCurrentText(self.settings.sandbox_theme)
@@ -155,30 +211,47 @@ class SandboxPage(QWidget):
         )
         af.addRow("Observação", self.source)
         self.agent_level = QComboBox()
-        for key, lv in LEVELS.items():
-            self.agent_level.addItem(lv.label, key)
-        self.agent_level.addItem("Você escolhe (lista de candidatos)", MANUAL_KEY)
+        for label, key in level_options(include_manual=True):
+            self.agent_level.addItem(label, key)
         idx = self.agent_level.findData(self.settings.sandbox_agent_level)
         self.agent_level.setCurrentIndex(max(0, idx))
         self.agent_level.currentIndexChanged.connect(self._levels_changed)
         af.addRow("Nível do agente", self.agent_level)
-        self.agent_style = QComboBox()
-        for st, label in STYLE_LABELS.items():
-            self.agent_style.addItem(label, st.value)
-        idx = self.agent_style.findData(self.settings.sandbox_agent_style)
-        self.agent_style.setCurrentIndex(max(0, idx))
-        self.agent_style.setToolTip(
-            "Entre os lances aceitos pelo nível, favorece xeques/capturas/ataque (Agressivo) ou lances "
-            "tranquilos/desenvolvimento/roque (Posicional). Não vale para o Super inteligente."
+        self.agent_strength = _slider(self.settings.sandbox_agent_strength)
+        self.agent_strength.valueChanged.connect(self._levels_changed)
+        self.agent_strength_lbl = QLabel("")
+        af.addRow(self.agent_strength_lbl, self.agent_strength)
+        self.agent_pers = QComboBox()
+        for key, pers in PERSONALITIES.items():
+            self.agent_pers.addItem(pers.label, key)
+            self.agent_pers.setItemData(
+                self.agent_pers.count() - 1, pers.description, Qt.ItemDataRole.ToolTipRole
+            )
+        self.agent_pers.setCurrentIndex(
+            max(0, self.agent_pers.findData(self.settings.sandbox_agent_personality))
         )
-        self.agent_style.currentIndexChanged.connect(self._levels_changed)
-        af.addRow("Estilo do agente", self.agent_style)
+        self.agent_pers.currentIndexChanged.connect(self._levels_changed)
+        af.addRow("Personalidade", self.agent_pers)
+        self.natural = QCheckBox("Jogo natural")
+        self.natural.setToolTip(
+            "Erra pouco em lances óbvios (recapturas) e mais em posições complexas, táticas e com pouco tempo no relógio"
+        )
+        self.natural.setChecked(self.settings.sandbox_natural)
+        self.natural.toggled.connect(self._levels_changed)
+        af.addRow(self.natural)
+        self.adaptive = QCheckBox("Nivelamento automático")
+        self.adaptive.setToolTip(
+            "Depois de cada partida a força do agente sobe ou desce para o placar ficar perto de 50%"
+        )
+        self.adaptive.setChecked(self.settings.sandbox_adaptive)
+        self.adaptive.toggled.connect(self._levels_changed)
+        af.addRow(self.adaptive)
         self.level_desc = QLabel("")
         self.level_desc.setObjectName("Muted")
         self.level_desc.setWordWrap(True)
         self.level_desc.setFixedHeight(36)
         af.addRow(self.level_desc)
-        self.learn = QCheckBox("Aprender com as partidas do laboratório")
+        self.learn = QCheckBox("Aprender com as partidas")
         self.learn.setToolTip(
             "Guarda localmente o resultado de cada lance das aberturas jogadas aqui e favorece, entre os "
             "lances aceitáveis do nível, os que levaram a vitórias. Não vale para o Super inteligente."
@@ -200,6 +273,23 @@ class SandboxPage(QWidget):
         self.agent_msg.setObjectName("Muted")
         af.addRow(self.agent_msg)
         side.addWidget(agent_box)
+
+        live_box = QGroupBox("Ao vivo")
+        lvl = QVBoxLayout(live_box)
+        self.clock_lbl = QLabel("")
+        self.clock_lbl.setStyleSheet("font-size: 16pt; font-weight: 700;")
+        self.clock_lbl.setFixedHeight(30)
+        lvl.addWidget(self.clock_lbl)
+        self.narration = QLabel("")
+        self.narration.setWordWrap(True)
+        self.narration.setFixedHeight(44)  # altura fixa: não pode mover o tabuleiro observado
+        self.narration.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        lvl.addWidget(self.narration)
+        self.summary_lbl = QLabel("O resumo aparece ao fim de cada partida.")
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setObjectName("Muted")
+        lvl.addWidget(self.summary_lbl)
+        side.addWidget(live_box)
 
         cand_box = QGroupBox("Lances candidatos do agente")
         cbl = QVBoxLayout(cand_box)
@@ -249,7 +339,8 @@ class SandboxPage(QWidget):
         side_scroll.setWidgetResizable(True)
         side_scroll.setFrameShape(QFrame.Shape.NoFrame)
         side_scroll.setWidget(side_host)
-        side_scroll.setMinimumWidth(340)
+        side_scroll.setMinimumWidth(360)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         root.addWidget(side_scroll, 2)
 
         self.game.add_listener(self._game_changed_threadsafe)
@@ -272,45 +363,153 @@ class SandboxPage(QWidget):
 
     def _game_finished_threadsafe(self, board: chess.Board, agent_color: chess.Color) -> None:
         if self.agent_running:  # só partidas em que o agente jogou entram no placar/aprendizado
-            self._finished.append((board, agent_color))
+            result, _winner = self.game.outcome()  # inclui derrota por tempo
+            self._finished.append((board, agent_color, result))
+
+    def _agent_value(self) -> int:
+        return level_value(str(self.agent_level.currentData()), self.agent_strength.value())
 
     def _record_finished(self) -> None:
         while self._finished:
-            board, agent_color = self._finished.pop(0)
-            if self.learning is None:
-                continue
+            board, agent_color, result = self._finished.pop(0)
             ctrl = self.sessions.controller
             try:
-                acpl = agent_acpl(dict(ctrl.reviews), agent_color) if ctrl is not None else None
+                reviews = dict(ctrl.reviews) if ctrl is not None else {}
+                analyses = dict(ctrl.analysis_history) if ctrl is not None else {}
             except RuntimeError:  # dicionário mudou durante a cópia (thread do orquestrador)
-                acpl = None
+                reviews, analyses = {}, {}
+            acpl = agent_acpl(reviews, agent_color)
             agent_key, opp_key = self._run_levels
+            agent_score = {"1-0": 1.0, "0-1": 0.0}.get(result, 0.5)
+            if agent_color == chess.BLACK and result in ("1-0", "0-1"):
+                agent_score = 1.0 - agent_score
+            if self.learning is not None:
+                try:
+                    self.learning.record_game(
+                        board, agent_color, agent_key, opp_key, acpl, learn=self.learn.isChecked()
+                    )
+                except Exception:
+                    log.exception("Falha ao registrar partida do laboratório")
+            summary = summarize(reviews, result)
+            lines = list(summary.lines)
             try:
-                self.learning.record_game(
-                    board, agent_color, agent_key, opp_key, acpl, learn=self.learn.isChecked()
-                )
+                lines += self._record_progress(board, agent_color, agent_score, reviews, analyses)
             except Exception:
-                log.exception("Falha ao registrar partida do laboratório")
+                log.exception("Falha ao registrar progresso")
+            self.summary_lbl.setText("<b>Resumo da partida</b><br>" + "<br>".join(lines))
+            self._adapt(agent_score)
         self._refresh_perf()
+
+    def _record_progress(
+        self,
+        board: chess.Board,
+        agent_color: chess.Color,
+        agent_score: float,
+        reviews: dict[int, MoveReview],
+        analyses: dict[int, EngineAnalysis],
+    ) -> list[str]:
+        """Elo local, conquistas, exercícios dos seus erros e o que o Rival aprende de você."""
+        if self.progress is None:
+            return []
+        agent_key = str(self.agent_level.currentData())
+        name = bot_name(agent_key, self.agent_strength.value(), str(self.agent_pers.currentData()))
+        out: list[str] = []
+        if self._run_levels[1] == "humano":
+            human = not agent_color
+            evals = [
+                (a.lines[0].score_cp if a.lines and a.lines[0].score_cp is not None else 0)
+                for a in analyses.values()
+            ]
+            worst = min((e if human == chess.WHITE else -e for e in evals), default=None)
+            got = self.progress.record_human_game(
+                board, human, name, initial_bot_rating(self._agent_value()), reviews, worst
+            )
+            self.progress.record_human_moves(board, human, reviews)
+            n = self.progress.add_puzzles_from_game(board, reviews, analyses, human, "laboratório")
+            you, _ = self.progress.rating("Você")
+            out.append(f"Seu rating local: {you:.0f}")
+            if n:
+                out.append(f"{n} novo(s) exercício(s) dos seus erros em Jogar & Treinar")
+            out += [f"🏆 Conquista: {t}" for t in got]
+        else:
+            opp_key = str(self.opp_level.currentData())
+            opp_name = bot_name(opp_key, self.opp_strength.value(), str(self.opp_pers.currentData()))
+            if opp_name != name:
+                self.progress.record_result(
+                    name,
+                    opp_name,
+                    agent_score,
+                    initial_bot_rating(self._agent_value()),
+                    initial_bot_rating(level_value(opp_key, self.opp_strength.value())),
+                )
+        return out
+
+    def _adapt(self, agent_score: float) -> None:
+        """Nivelamento automático: ajusta a força do agente para a próxima partida."""
+        if not self.adaptive.isChecked() or str(self.agent_level.currentData()).startswith(
+            ("maia", MANUAL_KEY)
+        ):
+            return
+        old = self._agent_value()
+        new = adapt_strength(old, agent_score)
+        self.agent_level.setCurrentIndex(self.agent_level.findData(CUSTOM_KEY))
+        self.agent_strength.setValue(new)
+        policy = self._agent_policy
+        if isinstance(policy, MovePolicy):
+            policy.strength = strength_from_value(new)
+            ctrl = self.sessions.controller
+            if ctrl is not None:
+                ctrl.set_profile(ctrl.config.profile)  # recalcula as linhas MultiPV necessárias
+        if new != old:
+            self.agent_msg.setText(f"Nivelamento: força do agente {old} → {new}")
 
     def _levels_changed(self, *_: object) -> None:
         akey = str(self.agent_level.currentData())
         okey = str(self.opp_level.currentData())
-        self.skill.setEnabled(okey == SKILL_KEY and not self.agent_running)
-        self.agent_style.setEnabled(akey not in ("super", MANUAL_KEY) and not self.agent_running)
-        self.settings.sandbox_agent_style = str(self.agent_style.currentData())
+        running = self.agent_running
+        self.skill.setEnabled(okey == SKILL_KEY and not running)
         self._game_form.setRowVisible(self.skill, okey == SKILL_KEY)
-        text = (
-            "Na vez do agente, você escolhe entre os candidatos e ele executa o lance."
-            if akey == MANUAL_KEY
-            else level(akey).description
+        stockfish_agent = akey not in (MANUAL_KEY,) and not akey.startswith("maia")
+        self.agent_pers.setEnabled(stockfish_agent and akey != "super" and not running)
+        self.natural.setEnabled(stockfish_agent and akey != "super" and not running)
+        self.agent_strength.setEnabled(akey == CUSTOM_KEY and not running)
+        if akey in PRESET_VALUES:
+            self.agent_strength.blockSignals(True)
+            self.agent_strength.setValue(PRESET_VALUES[akey])
+            self.agent_strength.blockSignals(False)
+        self.agent_strength_lbl.setText(f"Força: {self.agent_strength.value()}")
+        self.opp_strength.setEnabled(okey == CUSTOM_KEY and not running)
+        if okey in PRESET_VALUES:
+            self.opp_strength.blockSignals(True)
+            self.opp_strength.setValue(PRESET_VALUES[okey])
+            self.opp_strength.blockSignals(False)
+        self.opp_strength_lbl.setText(f"Força: {self.opp_strength.value()}")
+        self.opp_pers.setEnabled(
+            okey not in (SKILL_KEY, "super") and not okey.startswith("maia") and not running
         )
+        if akey == MANUAL_KEY:
+            text = "Na vez do agente, você escolhe entre os candidatos e ele executa o lance."
+        elif akey.startswith("maia"):
+            text = "Rede Maia: escolhe o lance pela probabilidade de uma pessoa daquele rating jogá-lo."
+        elif akey == CUSTOM_KEY:
+            text = strength_from_value(self.agent_strength.value()).description
+        else:
+            text = level(akey).description
+        pers = personality(str(self.agent_pers.currentData()))
+        if stockfish_agent and akey != "super" and pers.key != "equilibrado":
+            text = f"{pers.label}: {pers.description}"
         if akey not in ("super", MANUAL_KEY) and self.learn.isChecked():
             text += " Usa o histórico aprendido."
         self.level_desc.setText(text)
         self.settings.sandbox_agent_level = akey
         self.settings.sandbox_opponent_level = okey
         self.settings.sandbox_learning = self.learn.isChecked()
+        self.settings.sandbox_agent_strength = self.agent_strength.value()
+        self.settings.sandbox_opponent_strength = self.opp_strength.value()
+        self.settings.sandbox_agent_personality = str(self.agent_pers.currentData())
+        self.settings.sandbox_opponent_personality = str(self.opp_pers.currentData())
+        self.settings.sandbox_natural = self.natural.isChecked()
+        self.settings.sandbox_adaptive = self.adaptive.isChecked()
 
     def _refresh_perf(self) -> None:
         if self.learning is None:
@@ -351,10 +550,12 @@ class SandboxPage(QWidget):
             self.cands.clear("Vez do adversário…")
             return
         akey = self._run_levels[0]
-        strength = LEVELS.get(akey) if akey != "super" else None
+        policy = self._agent_policy
+        strength = getattr(policy, "strength", None) if isinstance(policy, MovePolicy) else None
+        if strength is not None and strength.temperature_cp <= 0:
+            strength = None
         book = self.learning if self.learn.isChecked() and strength is not None else None
-        style = PlayStyle(str(self.agent_style.currentData()))
-        cands = build_candidates(board, a, strength, book, style)
+        cands = build_candidates(board, a, strength, book, openings=book_if_ready())
         title = (
             "Escolha o lance do agente"
             if akey == MANUAL_KEY
@@ -370,7 +571,44 @@ class SandboxPage(QWidget):
         self.cands.set_play_enabled(False)
         ctrl.choose_move(uci)
 
+    def _tick_clock(self) -> None:
+        clock = self.game.clock
+        if clock is None:
+            self.clock_lbl.setText("")
+            return
+        if self.game.check_flag():
+            self.narration.setText("Bandeira caiu: derrota por tempo!")
+        w = fmt_clock(clock.remaining(chess.WHITE))
+        b = fmt_clock(clock.remaining(chess.BLACK))
+        turn = self.game.board.turn
+        self.clock_lbl.setText(
+            f"{'▶ ' if turn == chess.WHITE else ''}Brancas {w}   ·   {'▶ ' if turn == chess.BLACK else ''}Pretas {b}"
+        )
+
+    def _narrate_last(self) -> None:
+        board, last, _ = self.game.snapshot()
+        n = len(board.move_stack)
+        if last is None or n == self._last_narrated:
+            return
+        self._last_narrated = n
+        before = board.copy()
+        before.pop()
+        ctrl = self.sessions.controller
+        review = ctrl.reviews.get(n) if ctrl is not None and self.agent_running else None
+        mover_is_agent = before.turn == self.game.agent_color
+        pers = None
+        if self.agent_running:
+            pers = personality(
+                str(self.agent_pers.currentData()) if mover_is_agent else str(self.opp_pers.currentData())
+            )
+        book = book_if_ready()
+        named = book.name_of(board) if book is not None else None
+        self.narration.setText(
+            narrate(before, last, review, pers, self._narr_rng, named.label() if named else None)
+        )
+
     def _poll(self) -> None:
+        self._tick_clock()
         ctrl = self.sessions.controller
         if self.agent_running and ctrl is not None and self._run_levels[0] == MANUAL_KEY:
             waiting = ctrl.awaiting_choice_position_id
@@ -381,6 +619,7 @@ class SandboxPage(QWidget):
             self._record_finished()
         if self._dirty:
             self._dirty = False
+            self._narrate_last()
             self._refresh()
 
     def _refresh(self) -> None:
@@ -405,11 +644,30 @@ class SandboxPage(QWidget):
 
     def _auto_next_game(self) -> None:
         if self.agent_running and self.game.is_over:
-            self.game.new_game()
+            self.new_game(keep_color=True)
+            self._announce_start()
 
-    def new_game(self) -> None:
-        agent = chess.WHITE if self.color.currentIndex() == 0 else chess.BLACK
-        self.game.new_game(agent)
+    def _make_start(self, agent: chess.Color) -> chess.Board:
+        return start_board(self.start_kind.currentText(), handicapped=agent)
+
+    def _announce_start(self) -> None:
+        """Início fora do padrão: o laboratório informa a posição (e os metadados) ao agente."""
+        ctrl = self.sessions.controller
+        board = self.game.start_board
+        if ctrl is None or board.board_fen() == chess.Board().board_fen():
+            return
+        castling = board.castling_xfen() if board.castling_rights else "-"
+        meta = FenMetadata(board.turn, castling, "-", 0, 1, verified=True)
+        ctrl.set_initial_position(board.board_fen(), meta)
+
+    def new_game(self, keep_color: bool = False) -> None:
+        agent = (
+            self.game.agent_color
+            if keep_color
+            else (chess.WHITE if self.color.currentIndex() == 0 else chess.BLACK)
+        )
+        self._last_narrated = -1
+        self.game.new_game(agent, self._make_start(agent), TIME_CONTROLS[self.time_ctrl.currentText()])
         self.model.selected = None
         self.model.promotion = None
         self.model.orientation = (
@@ -444,11 +702,8 @@ class SandboxPage(QWidget):
     def start_agent(self) -> None:
         if self.agent_running:
             return
-        if self.game.is_over:
-            self.new_game()
         agent = chess.WHITE if self.color.currentIndex() == 0 else chess.BLACK
-        if agent != self.game.agent_color or self.game.board.move_stack:
-            self.new_game()
+        self.new_game()  # partida nova com a cor, o início e o relógio escolhidos
         self.model.agent_controlled = agent
         executor = LocalSandboxExecutor(QtSandboxTarget(self.board))
         # Marca como ativo ANTES de iniciar (os sinais de estado chegam durante o start) e trava a
@@ -479,14 +734,22 @@ class SandboxPage(QWidget):
                 src = "renderização interna do laboratório"
             akey = str(self.agent_level.currentData())
             okey = "humano" if self.opp_kind.currentIndex() != 0 else str(self.opp_level.currentData())
-            self._run_levels = (akey, okey)
+            agent_rank = akey if akey != CUSTOM_KEY else f"forca-{self.agent_strength.value()}"
+            opp_rank = okey if okey != CUSTOM_KEY else f"forca-{self.opp_strength.value()}"
+            self._run_levels = (agent_rank, opp_rank)
             book = self.learning if self.learn.isChecked() else None
             manual = akey == MANUAL_KEY
-            policy = (
-                None
-                if manual
-                else MovePolicy(level(akey), book, style=PlayStyle(str(self.agent_style.currentData())))
+            policy = make_policy(
+                akey,
+                self.agent_strength.value(),
+                str(self.agent_pers.currentData()),
+                natural=self.natural.isChecked(),
+                book=book,
+                openings=book_if_ready(),
+                rival=self.progress,
+                clock=self.game.remaining,
             )
+            self._agent_policy = policy
             self.sessions.start(
                 capture,
                 SessionMode.SANDBOX_AUTOPLAY,
@@ -504,11 +767,28 @@ class SandboxPage(QWidget):
             self.agent_msg.setText(f"Não foi possível iniciar: {exc}")
             return
         self.agent_controls.set_running(True, False)
-        for w in (self.agent_level, self.opp_level, self.skill, self.learn, self.agent_style):
-            w.setEnabled(False)  # o nível vale para a sessão inteira; mude com o agente parado
+        self._announce_start()
+        for w in self._config_widgets():
+            w.setEnabled(False)  # vale para a sessão inteira; mude com o agente parado
         self.board.window().installEventFilter(self)
         self._start_opponent()
         self.agent_msg.setText(f"Observando via {src}. Mantenha o tabuleiro visível e a janela parada.")
+
+    def _config_widgets(self) -> list[QWidget]:
+        return [
+            self.agent_level,
+            self.agent_strength,
+            self.agent_pers,
+            self.natural,
+            self.adaptive,
+            self.opp_level,
+            self.opp_strength,
+            self.opp_pers,
+            self.skill,
+            self.learn,
+            self.start_kind,
+            self.time_ctrl,
+        ]
 
     def _start_opponent(self) -> None:
         if self.opp_kind.currentIndex() != 0:
@@ -518,14 +798,21 @@ class SandboxPage(QWidget):
             from argus.chess.stockfish_client import EngineOptions, StockfishClient
 
             okey = str(self.opp_level.currentData())
-            strength = LEVELS.get(okey)
+            policy = make_policy(
+                okey,
+                self.opp_strength.value(),
+                str(self.opp_pers.currentData()),
+                natural=True,
+                openings=book_if_ready(),
+                clock=self.game.remaining,
+            )
             client = StockfishClient(
                 self.settings.stockfish_path or None,
-                EngineOptions(threads=1, hash_mb=16, skill_level=None if strength else self.skill.value()),
+                EngineOptions(
+                    threads=1, hash_mb=16, skill_level=self.skill.value() if okey == SKILL_KEY else None
+                ),
             )
-            self.opponent = StockfishOpponent(
-                self.game, client, time_s=self.opp_time.value(), strength=strength
-            )
+            self.opponent = StockfishOpponent(self.game, client, time_s=self.opp_time.value(), policy=policy)
             self.opponent.start()
         except Exception as exc:
             self.agent_msg.setText(f"Adversário Stockfish indisponível ({exc}); jogue você pelo outro lado.")
@@ -589,10 +876,14 @@ class SandboxPage(QWidget):
             self.agent_running = False
             self._record_finished()
             self.cands.clear("Agente parado.")
-            self.agent_level.setEnabled(True)
-            self.opp_level.setEnabled(True)
+            for w in self._config_widgets():
+                w.setEnabled(True)
             self.learn.setEnabled(self.learning is not None)
             self._levels_changed()
+            policy, self._agent_policy = self._agent_policy, None
+            close_policy(policy)
+            if self.game.clock is not None:
+                self.game.clock.stop()
             self._unlock_board()
             self.board.window().removeEventFilter(self)
             self.model.agent_controlled = None

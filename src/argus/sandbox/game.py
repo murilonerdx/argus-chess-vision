@@ -21,6 +21,7 @@ import chess
 import chess.pgn
 
 from argus.domain.types import Orientation
+from argus.sandbox.clock import ChessClock
 
 PROMOTION_CHOICES = (chess.QUEEN, chess.KNIGHT, chess.ROOK, chess.BISHOP)
 
@@ -56,6 +57,9 @@ class SandboxGame:
         self.version = 0
         self.started_at = time.time()
         self.stats.games_started = 1
+        self.start_board = chess.Board()
+        self.clock: ChessClock | None = None
+        self.flag: chess.Color | None = None  # quem perdeu por tempo
 
     def add_listener(self, fn: Callable[[], None]) -> None:
         self._listeners.append(fn)
@@ -72,15 +76,45 @@ class SandboxGame:
         with self._lock:
             return self.board.copy(), self.last_move, self.version
 
-    def new_game(self, agent_color: chess.Color | None = None) -> None:
+    def new_game(
+        self,
+        agent_color: chess.Color | None = None,
+        start: chess.Board | None = None,
+        time_control: tuple[float, float] | None = None,
+    ) -> None:
         with self._lock:
             if agent_color is not None:
                 self.agent_color = agent_color
-            self.board = chess.Board()
+            if start is not None:
+                self.start_board = start.copy(stack=False)
+            self.board = self.start_board.copy(stack=False)
             self.last_move = None
+            self.flag = None
+            self.clock = ChessClock(*time_control) if time_control is not None else None
             self.stats.games_started += 1
             self.started_at = time.time()
         self._changed()
+
+    def remaining(self, color: chess.Color) -> float | None:
+        clock = self.clock
+        return clock.remaining(color) if clock is not None else None
+
+    def check_flag(self) -> bool:
+        """Verifica queda de bandeira (chamar periodicamente). True se a partida acabou agora."""
+        with self._lock:
+            clock = self.clock
+            if clock is None or self.flag is not None or self.board.is_game_over(claim_draw=True):
+                return False
+            if not self.board.move_stack:
+                return False  # o relógio só corre depois do 1º lance
+            flagged = clock.flagged()
+            if flagged is None:
+                return False
+            self.flag = flagged
+            clock.stop()
+            self._finish()
+        self._changed()
+        return True
 
     def load(self, board: chess.Board) -> None:
         """Coloca uma posição arbitrária (com seus lances), usada pelo Planejador."""
@@ -105,8 +139,11 @@ class SandboxGame:
             if move not in self.board.legal_moves:
                 self.stats.rejected_actions += 1
                 return False
+            mover = self.board.turn
             self.board.push(move)
             self.last_move = move
+            if self.clock is not None:
+                self.clock.switch(mover)
             if by_agent:
                 self.stats.agent_moves += 1
             if self.board.is_game_over(claim_draw=True):
@@ -114,14 +151,27 @@ class SandboxGame:
         self._changed()
         return True
 
-    def _finish(self) -> None:
+    def outcome(self) -> tuple[str, chess.Color | None]:
+        """(resultado, vencedor) incluindo derrota por tempo."""
+        if self.flag is not None:
+            winner = not self.flag
+            if not self.board.has_insufficient_material(winner):
+                return ("1-0" if winner == chess.WHITE else "0-1"), winner
+            return "1/2-1/2", None
         outcome = self.board.outcome(claim_draw=True)
-        result = outcome.result() if outcome else "*"
+        if outcome is None:
+            return "*", None
+        return outcome.result(), outcome.winner
+
+    def _finish(self) -> None:
+        if self.clock is not None:
+            self.clock.stop()
+        result, winner = self.outcome()
         self.stats.games_finished += 1
         self.stats.results.append(result)
-        if outcome is None or outcome.winner is None:
+        if winner is None:
             self.stats.draws += 1
-        elif outcome.winner == self.agent_color:
+        elif winner == self.agent_color:
             self.stats.agent_wins += 1
         else:
             self.stats.agent_losses += 1
@@ -130,6 +180,8 @@ class SandboxGame:
         game.headers["White"] = "ARGUS agente" if self.agent_color == chess.WHITE else "Adversário"
         game.headers["Black"] = "ARGUS agente" if self.agent_color == chess.BLACK else "Adversário"
         game.headers["Result"] = result
+        if self.flag is not None:
+            game.headers["Termination"] = "time forfeit"
         self.history.append(game)
         for fn in list(self._finish_listeners):
             fn(self.board.copy(), self.agent_color)
@@ -137,7 +189,7 @@ class SandboxGame:
     @property
     def is_over(self) -> bool:
         with self._lock:
-            return self.board.is_game_over(claim_draw=True)
+            return self.flag is not None or self.board.is_game_over(claim_draw=True)
 
 
 class ClickOutcome(enum.StrEnum):
