@@ -38,6 +38,10 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | Orientação com confiança + correção manual | `chess/fen.py`, Monitor | ✅ | testes; botão "Inverter orientação" | — |
 | **Modo treinador**: "Eu jogo de" Brancas/Pretas, "SUA VEZ — jogue X" com seta/plano/avaliação, vez do adversário com a resposta mais forte | `chess/coach.py`, `ui/pages/monitor_page.py` | ✅ | `tests/unit/test_coach.py`; E2E Xvfb `gui_observe_region.py` (SUA VEZ → vez do adversário → SUA VEZ com lances feitos em outra janela) | validar no Windows |
 | **Lances candidatos**: V/E/D do Stockfish, pontuação esperada, tipos de jogada, opções Melhor/Mais seguro/Agressivo/Posicional, MultiPV 1–8 ao vivo | `chess/candidates.py`, `chess/move_tags.py`, `ui/components/candidates_panel.py` | ✅ | `tests/unit/test_candidates.py`, `test_wdl_and_candidates_from_real_engine`, `test_monitor_lists_candidates_and_follows_choice` (ADR 0008) | tipos são heurísticas (sem cravadas/raios-X) |
+| Setas coloridas por candidato (cor + pontuação esperada) | `ui/components/chess_board_widget.py`, Monitor/Planejador | ✅ | `test_monitor_lists_candidates_and_follows_choice`, `test_planner_reviews_our_move_and_builds_plan` | — |
+| Livro de aberturas (Lichess CC0): nome da abertura, "jogada encontrada", jogadas conhecidas | `chess/openings.py`, `assets/openings/` | ✅ | `tests/unit/test_plan_openings.py` (3.865 linhas, transposição, Najdorf B90) | nomes em inglês (fonte) |
+| **Planejador** (suas jogadas, recálculo a cada lance, completar linha, gráfico) | `ui/pages/planner_page.py` | ✅ | `test_planner_reviews_our_move_and_builds_plan` | — |
+| **Plano acompanhado** + gráfico "o plano ainda vale?" (seguindo / contra-jogada / você saiu) | `chess/plan.py`, `ui/components/eval_chart.py`, Monitor | ✅ | `tests/unit/test_plan_openings.py`, `test_monitor_tracks_plan_and_flags_counterplay` (ADR 0009) | validar no Windows com tabuleiro real |
 | Laboratório "Você escolhe" + estilo do agente + chance de sorteio por lance | controlador (`choose_move`), `ui/pages/sandbox_page.py` | ✅ | `test_gui_you_choose_mode_executes_selected_candidate`, `test_choice_outside_waiting_position_is_ignored` | — |
 | Avaliação de cada lance (melhor/boa/imprecisão/erro/erro grave) + PGN anotado | `chess/coach.py`, controlador | ✅ | `test_coach_reviews_every_move_live` (Qxf7+?? classificado como erro grave com Stockfish real) | — |
 | Metadados manuais (lado/roque/ep), nunca inventados | `ui/dialogs/metadata_dialog.py`, `chess/game_tracker.py` | ✅ | testes negativos | — |
@@ -63,7 +67,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: 133 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
+* `pytest`: 144 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.

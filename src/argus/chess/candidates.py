@@ -24,6 +24,7 @@ import chess
 
 from argus.chess.coach import MATE_CP, MoveQuality, classify_loss
 from argus.chess.move_tags import AGGRESSIVE_TAGS, POSITIONAL_TAGS, Tag, move_tags
+from argus.chess.openings import OpeningBook
 from argus.chess.strength import (
     MoveBook,
     PlayStyle,
@@ -50,6 +51,7 @@ class MoveCandidate:
     move_uci: str
     san: str
     pv_san: tuple[str, ...]
+    pv_uci: tuple[str, ...]
     value_cp: int  # perspectiva de quem joga (mate -> ±MATE_CP ajustado)
     mate: int | None  # perspectiva de quem joga
     loss_cp: int
@@ -58,6 +60,7 @@ class MoveCandidate:
     quality: MoveQuality
     tags: tuple[Tag, ...]
     pick_probability: float | None = None  # chance de o nível sortear (laboratório)
+    opening: str | None = None  # nome da abertura alcançada pelo lance (livro), se houver
 
     @property
     def move(self) -> chess.Move:
@@ -75,7 +78,10 @@ class MoveCandidate:
         return f"V {w * 100:.0f}% · E {d * 100:.0f}% · D {lo * 100:.0f}%"
 
     def tags_text(self) -> str:
-        return ", ".join(t.value for t in self.tags)
+        parts = [t.value for t in self.tags]
+        if self.opening:
+            parts.append(f"→ {self.opening}")
+        return ", ".join(parts)
 
     def plan_text(self, max_moves: int = 6) -> str:
         return " ".join(self.pv_san[:max_moves])
@@ -87,10 +93,13 @@ def build_candidates(
     strength: StrengthLevel | None = None,
     book: MoveBook | None = None,
     style: PlayStyle = PlayStyle.BALANCED,
+    openings: OpeningBook | None = None,
 ) -> tuple[MoveCandidate, ...]:
     """Candidatos ordenados pela avaliação (só lances legais; linhas repetidas são ignoradas)."""
     color = board.turn
-    rows: list[tuple[int, str, tuple[str, ...], int, int | None, tuple[float, float, float] | None]] = []
+    rows: list[
+        tuple[int, str, tuple[str, ...], tuple[str, ...], int | None, tuple[float, float, float] | None]
+    ] = []
     seen: set[str] = set()
     for line in analysis.lines:
         if not line.moves_uci:
@@ -107,7 +116,7 @@ def build_candidates(
         if line.wdl is not None:
             w, d, lo = (x / 1000.0 for x in line.wdl)
             wdl = (w, d, lo) if color == chess.WHITE else (lo, d, w)
-        rows.append((v, uci, line.san, v, mate, wdl))
+        rows.append((v, uci, line.san, line.moves_uci, mate, wdl))
     if not rows:
         return ()
     rows.sort(key=lambda r: -r[0])
@@ -115,28 +124,34 @@ def build_candidates(
     probs: dict[str, float] = {}
     if strength is not None:
         probs = pick_probabilities(weigh_candidates(board, analysis, strength, book, style))
+    known = {k.move_uci: k for k in openings.known_moves(board)} if openings is not None else {}
     out: list[MoveCandidate] = []
-    for rank, (v, uci, pv, value, mate, wdl) in enumerate(rows, start=1):
+    for rank, (v, uci, pv, pv_uci, mate, wdl) in enumerate(rows, start=1):
         loss = best - v
         move = chess.Move.from_uci(uci)
         tags = list(move_tags(board, move))
         if Tag.SACRIFICE in tags and loss > 150:
             tags[tags.index(Tag.SACRIFICE)] = Tag.HANGS
         quality = MoveQuality.BEST if loss <= 0 else classify_loss(loss)
+        km = known.get(uci)
+        if km is not None:
+            tags.insert(0, Tag.BOOK)
         out.append(
             MoveCandidate(
                 rank=rank,
                 move_uci=uci,
                 san=board.san(move),
                 pv_san=tuple(pv),
-                value_cp=value,
+                pv_uci=tuple(pv_uci),
+                value_cp=v,
                 mate=mate,
                 loss_cp=loss,
-                expected=expected_score(value),
+                expected=expected_score(v),
                 wdl=wdl,
                 quality=quality,
                 tags=tuple(tags),
                 pick_probability=probs.get(uci, 0.0) if strength is not None else None,
+                opening=km.named.label() if km is not None and km.named is not None else None,
             )
         )
     return tuple(out)

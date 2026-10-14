@@ -24,8 +24,10 @@ from PySide6.QtWidgets import (
 )
 
 from argus.chess.candidates import build_candidates, style_options
-from argus.chess.coach import MoveQuality, MoveReview, coach_advice
+from argus.chess.coach import MoveQuality, MoveReview, coach_advice, line_cp_white, pov
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
+from argus.chess.openings import book_if_ready
+from argus.chess.plan import Plan, PlanProgress, PlanStatus, PlanTracker, Verdict, verdict
 from argus.domain.types import (
     BoardObservation,
     CapturedFrame,
@@ -36,8 +38,8 @@ from argus.domain.types import (
 )
 from argus.execution.base import ExecutionResult
 from argus.orchestrator.event_bus import MetricsSnapshot
-from argus.ui.components.candidates_panel import CandidatesPanel
-from argus.ui.components.chess_board_widget import ChessBoardWidget
+from argus.ui.components.candidates_panel import CandidatesPanel, candidate_color
+from argus.ui.components.chess_board_widget import BoardArrow, ChessBoardWidget
 from argus.ui.components.common import (
     EngineScore,
     MoveList,
@@ -46,6 +48,7 @@ from argus.ui.components.common import (
     StartStopControl,
     StatusChip,
 )
+from argus.ui.components.eval_chart import ChartMarker, EvalChart
 from argus.ui.icons import icon
 from argus.ui.session_manager import SessionManager
 
@@ -61,6 +64,7 @@ class MonitorPage(QWidget):
     selectRegionRequested = Signal()
     startRequested = Signal()
     resyncRequested = Signal(object)  # BoardObservation
+    openPlannerRequested = Signal()
 
     def __init__(self, sessions: SessionManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -115,6 +119,11 @@ class MonitorPage(QWidget):
         self.n_options.setToolTip("Quantas linhas o Stockfish calcula (MultiPV) para listar como candidatas")
         self.n_options.valueChanged.connect(self._n_options_changed)
         coach_row.addWidget(self.n_options)
+        self.arrows_cb = QComboBox()
+        self.arrows_cb.addItems(["Setas: todas as opções", "Setas: só a escolhida"])
+        self.arrows_cb.setToolTip("Cada opção tem uma cor; o rótulo da seta é a pontuação esperada")
+        self.arrows_cb.currentIndexChanged.connect(lambda _i: self._refresh_coach())
+        coach_row.addWidget(self.arrows_cb)
         coach_row.addStretch(1)
         root.addLayout(coach_row)
         self.coach = QFrame()
@@ -135,6 +144,30 @@ class MonitorPage(QWidget):
         self.coach_review = QLabel("")
         self.coach_review.setWordWrap(True)
         cl0.addWidget(self.coach_review)
+        self.opening_lbl = QLabel("")
+        self.opening_lbl.setWordWrap(True)
+        self.opening_lbl.setToolTip("Livro de aberturas do Lichess (CC0): nomes e linhas conhecidas")
+        cl0.addWidget(self.opening_lbl)
+        plan_row = QHBoxLayout()
+        self.track_btn = QPushButton("Acompanhar a opção escolhida")
+        self.track_btn.setToolTip(
+            "Transforma a linha da opção escolhida (ou a melhor) num plano: o Monitor mostra se ele está "
+            "sendo seguido, se o adversário saiu dele e se ainda vale"
+        )
+        self.track_btn.clicked.connect(self._track_chosen)
+        plan_row.addWidget(self.track_btn)
+        self.planner_btn = QPushButton("Abrir no Planejador")
+        self.planner_btn.setToolTip("Leva a posição atual para o Planejador para montar as suas jogadas")
+        self.planner_btn.clicked.connect(self.openPlannerRequested)
+        plan_row.addWidget(self.planner_btn)
+        self.untrack_btn = QPushButton("Parar de acompanhar")
+        self.untrack_btn.clicked.connect(lambda: self.sessions.set_plan(None))
+        plan_row.addWidget(self.untrack_btn)
+        plan_row.addStretch(1)
+        cl0.addLayout(plan_row)
+        self.plan_lbl = QLabel("")
+        self.plan_lbl.setWordWrap(True)
+        cl0.addWidget(self.plan_lbl)
         note = QLabel(
             "Para jogar contra o computador, treinar ou analisar. Em partidas contra pessoas, "
             "as plataformas proíbem assistência de motor."
@@ -209,6 +242,15 @@ class MonitorPage(QWidget):
         el = QVBoxLayout(eng_box)
         self.engine = EngineScore()
         el.addWidget(self.engine)
+        el.addWidget(QLabel("O plano ainda vale? (avaliação por lance, sua perspectiva)"))
+        self.chart = EvalChart()
+        el.addWidget(self.chart)
+        el.addWidget(QLabel("Jogadas conhecidas (livro de aberturas)"))
+        self.known = QListWidget()
+        self.known.setMaximumHeight(150)
+        self.known.setToolTip("Lances desta posição que seguem linhas nomeadas — clique para ver a seta")
+        self.known.currentRowChanged.connect(self._known_selected)
+        el.addWidget(self.known)
         el.addWidget(QLabel("Lances"))
         self.moves = MoveList()
         el.addWidget(self.moves, 1)
@@ -239,6 +281,7 @@ class MonitorPage(QWidget):
         b.message.connect(self._on_message)
         b.moveReview.connect(self._on_review)
         sessions.runningChanged.connect(self.controls.set_running)
+        sessions.planChanged.connect(lambda _p: self._refresh_plan())
 
     # -------------------------------------------------------------- treinador
     def my_color(self) -> chess.Color | None:
@@ -282,7 +325,7 @@ class MonitorPage(QWidget):
         arrow = adv.arrow_uci
         mine = self.my_color() is None or board.turn == self.my_color()
         if analysis is not None and not board.is_game_over():
-            cands = build_candidates(board, analysis)
+            cands = build_candidates(board, analysis, openings=book_if_ready())
             title = "Suas opções de lance" if mine else "Respostas possíveis do adversário"
             self.candidates.set_candidates(cands, style_options(cands), title)
         else:
@@ -303,7 +346,34 @@ class MonitorPage(QWidget):
         self.coach_detail.setText(f"{detail}\n{extra}" if detail else extra)
         color = "#2bd4c4" if adv.my_turn else "#2a333e"
         self.coach.setStyleSheet(f"QFrame#Card {{ border: 2px solid {color}; border-radius: 10px; }}")
-        self.board.set_arrow(chess.Move.from_uci(arrow) if arrow else None)
+        self._paint_arrows(arrow)
+
+    def _paint_arrows(self, main_uci: str | None) -> None:
+        """Uma seta por candidato (cor da lista + pontuação esperada); a escolhida em destaque."""
+        cands = self.candidates.candidates
+        if not cands or self.arrows_cb.currentIndex() == 1:
+            if main_uci is None:
+                self.board.set_arrows([])
+                return
+            mv = chess.Move.from_uci(main_uci)
+            c = next((x for x in cands if x.move_uci == main_uci), None)
+            color = candidate_color(c.rank) if c is not None else "#2bd4c4"
+            label = f"{c.expected * 100:.0f}%" if c is not None else ""
+            self.board.set_arrows([BoardArrow(mv.from_square, mv.to_square, color, label)])
+            return
+        arrows = []
+        for c in cands:
+            mv = c.move
+            arrows.append(
+                BoardArrow(
+                    mv.from_square,
+                    mv.to_square,
+                    candidate_color(c.rank),
+                    f"{c.expected * 100:.0f}%",
+                    emphasis=c.move_uci == main_uci,
+                )
+            )
+        self.board.set_arrows(arrows)
 
     def _on_review(self, r: MoveReview) -> None:
         colors = {
@@ -398,6 +468,122 @@ class MonitorPage(QWidget):
         if board is not None and len(board.move_stack) == 0:
             self.reviews.clear()
         self._refresh_coach()
+        self._refresh_openings(board if board is not None else shown)
+        self._refresh_plan()
+
+    # ----------------------------------------------------------------- plano
+    def _perspective(self) -> chess.Color:
+        plan = self.sessions.active_plan
+        if plan is not None and plan.my_color is not None:
+            return plan.my_color
+        return self.my_color() if self.my_color() is not None else chess.WHITE  # type: ignore[return-value]
+
+    def _eval_points(self) -> list[tuple[int, int]]:
+        ctrl = self.sessions.controller
+        if ctrl is None:
+            return []
+        try:
+            history = dict(ctrl.analysis_history)
+        except RuntimeError:  # dicionário mudou durante a cópia (thread do orquestrador)
+            return []
+        color = self._perspective()
+        board = ctrl.tracker.board
+        last = self._last_analysis
+        if (
+            board is not None
+            and last is not None
+            and self._position is not None
+            and last.position_id == self._position.position_id
+            and last.complete
+        ):
+            history.setdefault(len(board.move_stack), last)  # a análise atual pode chegar antes
+        pts = []
+        for ply, a in history.items():
+            cp = line_cp_white(a)
+            if cp is not None:
+                pts.append((ply, pov(cp, color)))
+        return sorted(pts)
+
+    def _track_chosen(self) -> None:
+        if self._position is None or not self.candidates.candidates:
+            self._log("warning", "Sem opções calculadas para montar um plano")
+            return
+        c = self.candidates.chosen_candidate() or self.candidates.candidates[0]
+        board = chess.Board(self._position.fen)
+        mine = self.my_color() if self.my_color() is not None else board.turn
+        promised = c.value_cp if board.turn == mine else -c.value_cp
+        self.sessions.set_plan(
+            Plan(board.fen(), c.pv_uci, mine, label=" ".join(c.pv_san[:8]), promised_cp=promised)
+        )
+
+    def _refresh_plan(self) -> None:
+        plan = self.sessions.active_plan
+        pts = self._eval_points()
+        self.untrack_btn.setEnabled(plan is not None)
+        if plan is None:
+            self.plan_lbl.setText(
+                "<i>Nenhum plano: escolha uma opção e clique em “Acompanhar”, ou monte as suas jogadas no "
+                "Planejador.</i>"
+            )
+            self.chart.set_data(pts, caption="avaliação da partida")
+            return
+        ctrl = self.sessions.controller
+        board = ctrl.tracker.board if ctrl is not None else None
+        progress = PlanTracker(plan).update(board) if board is not None else PlanProgress(PlanStatus.WAITING)
+        markers: list[ChartMarker] = []
+        promised = None
+        if progress.start_ply is not None:
+            markers.append(ChartMarker(progress.start_ply, "#f0883e", "plano"))
+            if plan.promised_cp is not None:
+                promised = (progress.start_ply, plan.promised_cp)
+        if progress.deviation_ply is not None:
+            color = "#f0564f" if progress.status == PlanStatus.OPPONENT_DEVIATED else "#e6b450"
+            markers.append(ChartMarker(progress.deviation_ply, color, "desvio"))
+        current = pts[-1][1] if pts and progress.start_ply is not None else None
+        v, diff = verdict(current, plan.promised_cp)
+        verdict_txt = v.value + (f" ({diff / 100:+.2f} vs. o previsto)" if diff is not None else "")
+        color = {
+            Verdict.HOLDS: "#3fb950",
+            Verdict.BETTER: "#3fb950",
+            Verdict.WEAKER: "#e6b450",
+            Verdict.REFUTED: "#f0564f",
+        }.get(v, "#8b97a5")
+        src = "Planejador" if plan.source == "planejador" else "opção escolhida"
+        self.plan_lbl.setText(
+            f"Plano ({src}): <b>{plan.label}</b><br>{progress.text()}<br>"
+            f"<span style='color:{color}; font-weight:700'>{verdict_txt}</span>"
+        )
+        self.chart.set_data(pts, promised, markers, caption="linha laranja = valor prometido pelo plano")
+
+    # ------------------------------------------------------------- aberturas
+    def _refresh_openings(self, board: chess.Board | None) -> None:
+        book = book_if_ready()
+        self.known.clear()
+        self._known_moves = []
+        if book is None or board is None:
+            self.opening_lbl.setText("")
+            return
+        opening = book.identify(board)
+        in_book = book.in_book(board)
+        if opening is not None:
+            state = "ainda na teoria" if in_book else "fora da teoria (lances novos)"
+            self.opening_lbl.setText(f"Abertura: <b>{opening.label()}</b> — {state}")
+            prev = getattr(self, "_last_opening", None)
+            if prev is not None and opening != prev and board.move_stack:
+                self._log("info", f"Jogada encontrada: {opening.label()}")
+        else:
+            self.opening_lbl.setText("Abertura: — (posição fora do livro)" if board.move_stack else "")
+        self._last_opening = opening
+        self._known_moves = book.known_moves(board)[:12]
+        for k in self._known_moves:
+            name = k.named.label() if k.named else (k.examples[0] if k.examples else "")
+            self.known.addItem(f"{k.san} — {k.lines} linha(s) · {name}")
+
+    def _known_selected(self, row: int) -> None:
+        moves = getattr(self, "_known_moves", [])
+        if 0 <= row < len(moves):
+            mv = chess.Move.from_uci(moves[row].move_uci)
+            self.board.set_arrows([BoardArrow(mv.from_square, mv.to_square, "#e6edf3", "livro")])
 
     def _refresh_info(self) -> None:
         parts = [getattr(self, "_obs_text", "")]
@@ -413,6 +599,8 @@ class MonitorPage(QWidget):
         self.engine.set_analysis(a)
         self._last_analysis = a
         self._refresh_coach()
+        if a.complete:
+            self._refresh_plan()
 
     def _on_execution(self, r: ExecutionResult) -> None:
         self._log("info" if r.status.value == "executed" else "warning",

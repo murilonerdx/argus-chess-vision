@@ -43,6 +43,7 @@ class Tag(enum.StrEnum):
     PAWN_PUSH = "avanço de peão"
     PASSED_PAWN = "peão passado"
     QUIET = "lance tranquilo"
+    BOOK = "jogada conhecida"  # segue uma linha nomeada do livro de aberturas
 
 
 AGGRESSIVE_TAGS = frozenset({Tag.MATE, Tag.CHECK, Tag.CAPTURE, Tag.SACRIFICE, Tag.KING_ATTACK, Tag.PROMOTION})

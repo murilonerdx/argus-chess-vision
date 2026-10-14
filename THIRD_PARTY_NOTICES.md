@@ -42,6 +42,7 @@ distribuição pública.**
 | `models/fenshot/chess-tiles-v2.onnx` (SHA256 `883f6a8e…248d`) | [scoriiu/fenshot @204f4ae](https://github.com/scoriiu/fenshot/tree/204f4ae8603530b1c32eaafdf77f4af20a8a9af9) | MIT (© 2026 SORTINO LABS S.R.L.) | Segundo o README upstream, o corpus de treino incluiu temas de terceiros apenas como entrada; somente os pesos são redistribuídos. Cópia da licença em `models/fenshot/LICENSE`. |
 | `tests/fixtures/fenshot_golden/*` | fenshot (derivado de Elucidation/tensorflow_chessbot, MIT) | MIT | Goldens de paridade do pré-processamento. |
 | `assets/pieces/cburnett/*.svg` | Colin M.L. Burnett, via lichess-org/lila (cópia do fenshot) | Multi-licença GPL/BSD/GFDL — usamos sob a opção BSD com atribuição | Atribuição: "Chess pieces by Colin M.L. Burnett". |
+| `assets/openings/*.tsv` | lichess-org/chess-openings @a6189a3 | domínio público / CC0 1.0 | Nomes e lances de 3.865 aberturas (ECO); ver `assets/openings/README.md`. |
 | Ícones em `src/argus/ui/icons.py` | Desenhados para este projeto | MIT | — |
 
 ## Não incluídos / apenas baixados para teste

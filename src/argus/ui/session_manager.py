@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal
 from argus.bootstrap import Services
 from argus.capture.base import ThreadedCapture
 from argus.chess.pgn import board_to_pgn
+from argus.chess.plan import Plan
 from argus.chess.stockfish_client import StockfishClient
 from argus.chess.strength import MovePolicy
 from argus.domain.types import BoardCorners, Orientation
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 
 class SessionManager(QObject):
     runningChanged = Signal(bool, bool)  # running, paused
+    planChanged = Signal(object)  # Plan | None (Planejador / opção escolhida -> Monitor)
 
     def __init__(self, services: Services) -> None:
         super().__init__()
@@ -38,11 +40,16 @@ class SessionManager(QObject):
         self.source = ""
         self.started_at = 0.0
         self.paused = False
+        self.active_plan: Plan | None = None
         try:
             self.store: SessionStore | None = SessionStore()
         except Exception:
             log.exception("SQLite indisponível; histórico desativado")
             self.store = None
+
+    def set_plan(self, plan: Plan | None) -> None:
+        self.active_plan = plan
+        self.planChanged.emit(plan)
 
     @property
     def running(self) -> bool:

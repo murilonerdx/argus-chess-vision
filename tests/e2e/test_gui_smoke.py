@@ -147,6 +147,10 @@ def test_monitor_lists_candidates_and_follows_choice(qgui):
     assert panel.list.count() == 3
     assert "SUA VEZ" in mon.coach_head.text() and "d4" in mon.coach_head.text()
     assert mon.board.arrow == (chess.D2, chess.D4)
+    assert len(mon.board.arrows) == 3 and len({x.color for x in mon.board.arrows}) == 3
+    mon.arrows_cb.setCurrentIndex(1)  # só a escolhida
+    assert len(mon.board.arrows) == 1
+    mon.arrows_cb.setCurrentIndex(0)
     panel.option_buttons[Option.AGGRESSIVE].click()
     assert panel.chosen == "c4f7"
     assert mon.board.arrow == (chess.C4, chess.F7)

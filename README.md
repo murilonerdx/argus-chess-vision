@@ -106,6 +106,22 @@ desenvolvimento, roque, peão passado, lance tranquilo…) e o plano. Botões **
 **Mais seguro**, **Agressivo** e **Posicional** mostram uma opção de cada tipo; clicar num lance
 troca a seta e o plano — você escolhe e joga.
 
+* **Setas coloridas**: cada opção tem uma cor (a mesma da lista) e o rótulo com a pontuação
+  esperada; a escolhida fica em destaque ("Setas: só a escolhida" mostra só ela).
+* **Jogadas conhecidas / "jogada encontrada"**: o nome da abertura em andamento (livro do Lichess,
+  3.865 linhas) e a lista de lances desta posição que seguem linhas nomeadas.
+* **Acompanhar a opção escolhida**: vira um plano; o Monitor diz se ele está sendo seguido, se o
+  adversário saiu dele (contra-jogada) ou você saiu, e o gráfico **"O plano ainda vale?"** mostra a
+  avaliação a cada lance contra o valor que o plano prometia.
+
+### Planejador: monte as suas próprias jogadas
+
+Na página **Planejador** (ou "Abrir no Planejador" no Monitor) você move as peças dos dois lados
+e o Stockfish recalcula a cada lance: avalia o seu lance, mostra a melhor resposta e a melhor
+continuação a partir dele, as opções com setas coloridas, as jogadas conhecidas e o gráfico da
+linha. **Jogar a melhor resposta**, **Completar a linha**, ◀ Voltar / Avançar ▶, FEN. **Usar como
+plano no Monitor** faz o Monitor acompanhar essa linha na partida.
+
 "Analisar os dois lados" mostra o melhor lance de quem estiver na vez. Use contra o computador,
 em treino ou análise — em partidas contra pessoas as plataformas proíbem assistência de motor.
 

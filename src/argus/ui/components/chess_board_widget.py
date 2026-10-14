@@ -9,14 +9,28 @@ Modos:
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+
 import chess
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from argus.domain.types import Orientation
 from argus.sandbox.game import ClickOutcome, SandboxBoardModel
 from argus.sandbox.render import THEMES, _piece_renderers, paint_board
+
+ACCENT = "#2bd4c4"
+
+
+@dataclass(frozen=True)
+class BoardArrow:
+    from_square: int
+    to_square: int
+    color: str = ACCENT
+    label: str = ""  # ex.: "62%" desenhado perto da ponta
+    emphasis: bool = True  # False = seta fina/translúcida (opções secundárias)
 
 
 class ChessBoardWidget(QWidget):
@@ -34,7 +48,7 @@ class ChessBoardWidget(QWidget):
         self.orientation = Orientation.WHITE_BOTTOM
         self.confidences: list[float] | None = None  # 64, ordem a1..h8
         self.highlights: tuple[int, ...] = ()
-        self.arrow: tuple[int, int] | None = None
+        self.arrows: list[BoardArrow] = []
         self.show_confidence = False
         self.coordinates = False
         self.last_click_outcome: ClickOutcome | None = None
@@ -71,8 +85,19 @@ class ChessBoardWidget(QWidget):
         self.highlights = (last_move.from_square, last_move.to_square) if last_move else ()
         self.update()
 
+    @property
+    def arrow(self) -> tuple[int, int] | None:
+        """Seta principal (a destacada; senão a primeira)."""
+        if not self.arrows:
+            return None
+        main = next((a for a in self.arrows if a.emphasis), self.arrows[0])
+        return (main.from_square, main.to_square)
+
     def set_arrow(self, move: chess.Move | None) -> None:
-        self.arrow = (move.from_square, move.to_square) if move else None
+        self.set_arrows([BoardArrow(move.from_square, move.to_square)] if move else [])
+
+    def set_arrows(self, arrows: list[BoardArrow]) -> None:
+        self.arrows = list(arrows)
         self.update()
 
     # ------------------------------------------------------------- geometria
@@ -158,8 +183,10 @@ class ChessBoardWidget(QWidget):
                         coordinates=self.coordinates)  # fmt: skip
             if self.show_confidence and self.confidences is not None:
                 self._paint_confidence(p, rect)
-        if self.arrow is not None:
-            self._paint_arrow(p, rect)
+        if self.arrows:
+            # secundárias primeiro; a destacada fica por cima
+            for arrow in sorted(self.arrows, key=lambda a: a.emphasis):
+                self._paint_arrow(p, rect, arrow)
         if self.hasFocus():
             sq = rect.width() / 8
             c = self.square_center(self._focus_square)
@@ -201,14 +228,46 @@ class ChessBoardWidget(QWidget):
                 p.drawText(cell.adjusted(2, 1, -2, -6), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
                            f"{conf * 100:.0f}")  # fmt: skip
 
-    def _paint_arrow(self, p: QPainter, rect: QRectF) -> None:
-        assert self.arrow is not None
-        a = self.square_center(self.arrow[0])
-        b = self.square_center(self.arrow[1])
+    def _paint_arrow(self, p: QPainter, rect: QRectF, arrow: BoardArrow) -> None:
+        a = self.square_center(arrow.from_square)
+        b = self.square_center(arrow.to_square)
         sq = rect.width() / 8
-        pen = QPen(QColor(43, 212, 196, 200), sq * 0.16, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        color = QColor(arrow.color)
+        color.setAlpha(215 if arrow.emphasis else 150)
+        width = sq * (0.17 if arrow.emphasis else 0.1)
+        dx, dy = b.x() - a.x(), b.y() - a.y()
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length
+        head = sq * (0.42 if arrow.emphasis else 0.32)
+        base = QPointF(b.x() - ux * head, b.y() - uy * head)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(pen)
-        p.drawLine(a, b)
-        p.setBrush(QColor(43, 212, 196, 200))
-        p.drawEllipse(b, sq * 0.14, sq * 0.14)
+        p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(a, base)
+        nx, ny = -uy, ux
+        half = head * 0.6
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawPolygon(
+            QPolygonF(
+                [
+                    b,
+                    QPointF(base.x() + nx * half, base.y() + ny * half),
+                    QPointF(base.x() - nx * half, base.y() - ny * half),
+                ]
+            )
+        )
+        if arrow.label:
+            font = QFont()
+            font.setPixelSize(max(9, int(sq * 0.2)))
+            font.setBold(True)
+            p.setFont(font)
+            w = p.fontMetrics().horizontalAdvance(arrow.label) + 8
+            h = p.fontMetrics().height() + 2
+            mid = QPointF(base.x() - ux * sq * 0.25, base.y() - uy * sq * 0.25)
+            box = QRectF(mid.x() - w / 2, mid.y() - h / 2, w, h)
+            bg = QColor(arrow.color)
+            bg.setAlpha(235)
+            p.setBrush(bg)
+            p.drawRoundedRect(box, 4, 4)
+            p.setPen(QColor("#0b0f14"))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, arrow.label)

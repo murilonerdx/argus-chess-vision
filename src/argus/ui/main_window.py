@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from argus.bootstrap import Services
 from argus.capture.factory import start_with_fallback
 from argus.chess.fen import FenMetadata
+from argus.chess.openings import preload as preload_openings
 from argus.domain.types import BoardObservation, Orientation, Region
 from argus.orchestrator.controller import SessionMode
 from argus.storage.settings import RegionProfile
@@ -38,6 +39,7 @@ from argus.ui.hotkeys import GlobalHotkey
 from argus.ui.icons import icon
 from argus.ui.pages.monitor_page import MonitorPage
 from argus.ui.pages.other_pages import BenchmarkPage, EnginePage, HistoryPage, HomePage, SettingsPage
+from argus.ui.pages.planner_page import PlannerPage
 from argus.ui.pages.sandbox_page import SandboxPage
 from argus.ui.pages.vision_page import VisionPage
 from argus.ui.session_manager import SessionManager
@@ -48,6 +50,7 @@ log = logging.getLogger(__name__)
 PAGES = [
     ("home", "Home", "home"),
     ("monitor", "Monitor", "monitor"),
+    ("planner", "Planejador", "plan"),
     ("sandbox", "Laboratório", "sandbox"),
     ("vision", "Visão", "eye"),
     ("engine", "Motor", "engine"),
@@ -63,6 +66,7 @@ class MainWindow(QMainWindow):
     def __init__(self, services: Services) -> None:
         super().__init__()
         self.services = services
+        preload_openings()  # livro de aberturas em segundo plano (~2–3 s)
         self.setWindowTitle("ARGUS Chess Vision")
         self.resize(1440, 900)
         self.sessions = SessionManager(services)
@@ -109,19 +113,20 @@ class MainWindow(QMainWindow):
         store = self.sessions.store
         self.home = HomePage(services, store)
         self.monitor = MonitorPage(self.sessions)
+        self.planner = PlannerPage(self.sessions)
         self.sandbox = SandboxPage(self.sessions)
         self.vision = VisionPage(services)
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
         self.settings_page = SettingsPage(services)
-        for page in (self.home, self.monitor, self.sandbox, self.vision, self.engine, self.history, self.bench,
+        for page in (self.home, self.monitor, self.planner, self.sandbox, self.vision, self.engine, self.history, self.bench,
                      self.settings_page):  # fmt: skip
             inner = QWidget()
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
             lay.addWidget(page)
-            if page is self.sandbox:
+            if page in (self.sandbox, self.planner):
                 # O tabuleiro observado pela tela nunca pode ficar fora da área visível por rolagem;
                 # apenas o painel lateral do laboratório rola.
                 self.stack.addWidget(inner)
@@ -143,6 +148,7 @@ class MainWindow(QMainWindow):
         self.monitor.selectRegionRequested.connect(self.select_region)
         self.monitor.startRequested.connect(self.start_observation)
         self.monitor.resyncRequested.connect(self._ask_metadata)
+        self.monitor.openPlannerRequested.connect(self._open_planner_from_monitor)
         self.vision.useAsInitial.connect(self._use_initial_from_vision)
         self.settings_page.changed.connect(self._apply_settings)
         b = self.sessions.bridge
@@ -330,9 +336,14 @@ class MainWindow(QMainWindow):
             "info", f"PGN importado: {game.headers.get('White', '?')} × {game.headers.get('Black', '?')}"
         )
 
+    def _open_planner_from_monitor(self) -> None:
+        self.planner.load_from_monitor()
+        self.goto("planner")
+
     def closeEvent(self, e: QCloseEvent) -> None:
         self.sessions.stop()
         self.sandbox.shutdown()
+        self.planner.shutdown()
         if self._hotkey is not None:
             self._hotkey.stop()
         self.services.save()

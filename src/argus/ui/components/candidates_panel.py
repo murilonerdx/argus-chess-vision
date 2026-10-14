@@ -33,6 +33,23 @@ QUALITY_COLOR = {
     MoveQuality.BLUNDER: "#f0564f",
     MoveQuality.UNKNOWN: "#8b97a5",
 }
+# Uma cor por candidato (mesma cor na lista e na seta do tabuleiro); 1º = ciano do ARGUS.
+CANDIDATE_COLORS = (
+    "#2bd4c4",  # ciano
+    "#f0883e",  # laranja
+    "#bc8cff",  # roxo
+    "#3fb950",  # verde
+    "#e6b450",  # amarelo
+    "#58a6ff",  # azul
+    "#ff7eb6",  # rosa
+    "#a5b3c1",  # cinza
+)
+
+
+def candidate_color(rank: int) -> str:
+    return CANDIDATE_COLORS[(rank - 1) % len(CANDIDATE_COLORS)]
+
+
 WDL_TOOLTIP = (
     "Vitória / empate / derrota pelo modelo do Stockfish (UCI_ShowWDL). O modelo supõe que os dois "
     "lados joguem no nível do motor — por isso mostra muito empate em posições equilibradas. "
@@ -74,8 +91,9 @@ class _Row(QWidget):
         top = QHBoxLayout()
         color = QUALITY_COLOR[c.quality]
         head = QLabel(
+            f"<span style='color:{candidate_color(c.rank)}; font-size:14pt'>●</span> "
             f"<b>{c.rank}. {c.san}</b> &nbsp; {c.eval_text()} · {c.expected * 100:.0f}% esperado "
-            f"&nbsp;<span style='color:{color}'>● {c.quality.value}</span>"
+            f"&nbsp;<span style='color:{color}'>{c.quality.value}</span>"
         )
         head.setTextFormat(Qt.TextFormat.RichText)
         head.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -113,8 +131,10 @@ class CandidatesPanel(QFrame):
         show_pick: bool = False,
         allow_play: bool = False,
         parent: QWidget | None = None,
+        play_hint: str = " 'Jogar' faz o agente executá-lo.",
     ) -> None:
         super().__init__(parent)
+        self.play_hint = play_hint
         self.show_pick = show_pick
         self.allow_play = allow_play
         self.play_enabled = False
@@ -193,7 +213,7 @@ class CandidatesPanel(QFrame):
             )
         self.hint.setText(
             "Clique num lance para ver o plano."
-            + (" 'Jogar' faz o agente executá-lo." if self.allow_play and self.play_enabled else "")
+            + (self.play_hint if self.allow_play and self.play_enabled else "")
         )
 
     def set_play_enabled(self, enabled: bool) -> None:

@@ -82,6 +82,23 @@ class SandboxGame:
             self.started_at = time.time()
         self._changed()
 
+    def load(self, board: chess.Board) -> None:
+        """Coloca uma posição arbitrária (com seus lances), usada pelo Planejador."""
+        with self._lock:
+            self.board = board.copy()
+            self.last_move = self.board.peek() if self.board.move_stack else None
+        self._changed()
+
+    def undo(self) -> chess.Move | None:
+        """Desfaz o último lance (Planejador). Devolve o lance desfeito ou None."""
+        with self._lock:
+            if not self.board.move_stack:
+                return None
+            mv = self.board.pop()
+            self.last_move = self.board.peek() if self.board.move_stack else None
+        self._changed()
+        return mv
+
     def push(self, move: chess.Move, by_agent: bool) -> bool:
         """Aplica um lance se legal. Devolve False (e contabiliza) se rejeitado."""
         with self._lock:
