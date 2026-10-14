@@ -73,7 +73,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: 144 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
+* `pytest`: 177 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.

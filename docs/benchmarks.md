@@ -101,6 +101,13 @@ um pouco os tempos. A rodada isolada de 4 partidas (`latest/report.json`) deu de
   - janela movida no 7º meio-lance, a região acompanhou e a grade recalibrou;
   - 0 ações rejeitadas.
 
+## Força 0–100 calibrada contra o Maia
+
+[benchmarks/bots/ladder.md](benchmarks/bots/ladder.md): com o modelo de erro ocasional, Força 30 ≈ Maia 1100,
+Força 50 ≈ Maia 1500, e cada 10 pontos valem ~100–170 de Elo estimado (o mais forte faz ~65–75%).
+Partidas bot × bot usam adjudicação (vantagem ≥ 7 peões por 6 lances ou ≈ 0 por 12 lances após o
+lance 40), o que reduziu o tempo por partida de ~22 s para 4–10 s.
+
 ## Níveis do laboratório (round-robin motor × motor)
 
 `uv run python scripts/strength_ladder.py --games 10 --time 0.05` — Stockfish 16, 1 thread, sem

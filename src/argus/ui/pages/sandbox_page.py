@@ -44,7 +44,14 @@ from argus.chess.fen import FenMetadata
 from argus.chess.narration import narrate
 from argus.chess.openings import book_if_ready
 from argus.chess.personality import PERSONALITIES, personality
-from argus.chess.strength import LEVELS, PRESET_VALUES, MovePolicy, level, strength_from_value
+from argus.chess.strength import (
+    LEVELS,
+    PRESET_VALUES,
+    MovePolicy,
+    level,
+    maia_equivalent,
+    strength_from_value,
+)
 from argus.chess.summary import summarize
 from argus.domain.types import EngineAnalysis, Orientation, Region
 from argus.execution.coordinate_transform import build_mapping
@@ -477,13 +484,17 @@ class SandboxPage(QWidget):
             self.agent_strength.blockSignals(True)
             self.agent_strength.setValue(PRESET_VALUES[akey])
             self.agent_strength.blockSignals(False)
-        self.agent_strength_lbl.setText(f"Força: {self.agent_strength.value()}")
+        self.agent_strength_lbl.setText(
+            f"Força: {self.agent_strength.value()} ({maia_equivalent(self.agent_strength.value())})"
+        )
         self.opp_strength.setEnabled(okey == CUSTOM_KEY and not running)
         if okey in PRESET_VALUES:
             self.opp_strength.blockSignals(True)
             self.opp_strength.setValue(PRESET_VALUES[okey])
             self.opp_strength.blockSignals(False)
-        self.opp_strength_lbl.setText(f"Força: {self.opp_strength.value()}")
+        self.opp_strength_lbl.setText(
+            f"Força: {self.opp_strength.value()} ({maia_equivalent(self.opp_strength.value())})"
+        )
         self.opp_pers.setEnabled(
             okey not in (SKILL_KEY, "super") and not okey.startswith("maia") and not running
         )

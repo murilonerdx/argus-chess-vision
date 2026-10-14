@@ -208,7 +208,8 @@ class StockfishClient:
         t0 = time.perf_counter()
         watchdog_s = profile.time_s + 10.0
         last_emit = 0.0
-        with self._engine.analysis(board, limit, multipv=multipv) as an:
+        wanted = chess.engine.INFO_BASIC | chess.engine.INFO_SCORE | chess.engine.INFO_PV
+        with self._engine.analysis(board, limit, multipv=multipv, info=wanted) as an:
             self._current = an
             try:
                 if self._cancel.is_set():

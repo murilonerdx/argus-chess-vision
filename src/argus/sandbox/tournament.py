@@ -19,7 +19,7 @@ from argus.chess.analysis import AnalysisProfile
 from argus.chess.openings import OpeningBook
 from argus.chess.personality import personality
 from argus.chess.stockfish_client import StockfishClient
-from argus.chess.strength import MovePolicy, strength_from_value
+from argus.chess.strength import MovePolicy, line_value, strength_from_value
 from argus.storage.progress import ProgressStore, initial_bot_rating
 
 log = logging.getLogger(__name__)
@@ -70,6 +70,13 @@ class _Policy:
             self.maia_client.close()
 
 
+ADJ_WIN_CP = 700  # adjudicação (como em torneios de motores): vantagem decisiva…
+ADJ_WIN_PLIES = 6  # …por 6 lances analisados seguidos
+ADJ_DRAW_CP = 20  # empate: avaliação perto de zero…
+ADJ_DRAW_PLIES = 12  # …por 12 lances analisados seguidos…
+ADJ_DRAW_AFTER = 80  # …depois do lance 40
+
+
 def play_bot_game(
     white: _Policy,
     black: _Policy,
@@ -77,20 +84,40 @@ def play_bot_game(
     time_s: float = 0.05,
     max_plies: int = 200,
     stop: threading.Event | None = None,
-) -> chess.Board:
+    adjudicate: bool = True,
+) -> tuple[chess.Board, str]:
+    """Joga uma partida e devolve (tabuleiro, resultado). Com ``adjudicate`` a partida termina
+    cedo quando a avaliação do Stockfish fica decisiva (ou morta no empate) por vários lances."""
     board = chess.Board()
+    win_streak = draw_streak = 0
+    last_sign = 0
     while not board.is_game_over(claim_draw=True) and len(board.move_stack) < max_plies:
         if stop is not None and stop.is_set():
-            break
+            return board, "*"
         side = white if board.turn == chess.WHITE else black
         analysis = None
         if side.spec.maia is None:
             analysis = client.analyse(board, "bot", AnalysisProfile("bot", time_s, side.multipv))
+            if adjudicate and analysis.lines:
+                cp = line_value(analysis.lines[0], chess.WHITE)
+                if cp is not None:
+                    sign = 1 if cp > 0 else -1
+                    win_streak = (
+                        win_streak + 1
+                        if abs(cp) >= ADJ_WIN_CP and sign == last_sign
+                        else (1 if abs(cp) >= ADJ_WIN_CP else 0)
+                    )
+                    last_sign = sign
+                    draw_streak = draw_streak + 1 if abs(cp) <= ADJ_DRAW_CP else 0
+                    if win_streak >= ADJ_WIN_PLIES:
+                        return board, "1-0" if sign > 0 else "0-1"
+                    if draw_streak >= ADJ_DRAW_PLIES and len(board.move_stack) >= ADJ_DRAW_AFTER:
+                        return board, "1/2-1/2"
         choice = side.policy.choose(board, analysis)  # type: ignore[attr-defined]
         if choice is None:
             break
         board.push(choice.move)
-    return board
+    return board, board.result(claim_draw=True)
 
 
 @dataclass
@@ -138,11 +165,10 @@ def run_tournament(
             white_spec, black_spec = (a, b) if g % 2 == 0 else (b, a)
             pw, pb = _Policy(white_spec, openings, seed), _Policy(black_spec, openings, seed + 1000)
             try:
-                board = play_bot_game(pw, pb, client, time_s, max_plies, stop)
+                _board, result = play_bot_game(pw, pb, client, time_s, max_plies, stop)
             finally:
                 pw.close()
                 pb.close()
-            result = board.result(claim_draw=True)
             score_w = {"1-0": 1.0, "0-1": 0.0}.get(result, 0.5)
             for spec, s in ((white_spec, score_w), (black_spec, 1 - score_w)):
                 st = table[spec.name]

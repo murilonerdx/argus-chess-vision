@@ -215,6 +215,22 @@ def strength_from_weakness(w: float, key: str = "", label: str = "") -> Strength
     )
 
 
+def maia_equivalent(value: float) -> str:
+    """Equivalência aproximada medida contra as redes Maia (docs/benchmarks/bots/ladder.md)."""
+    v = round(value)
+    if v >= 100:
+        return "força máxima"
+    if v < 25:
+        return "abaixo do Maia 1100"
+    if v < 40:
+        return "≈ Maia 1100"
+    if v < 55:
+        return "≈ Maia 1500"
+    if v < 70:
+        return "≈ Maia 1500–1900"
+    return "acima do Maia 1900"
+
+
 def strength_from_value(value: float) -> StrengthLevel:
     """Força contínua: 0 = muito fraco, 100 = Super inteligente (sempre a melhor linha)."""
     v = max(0, min(100, round(value)))

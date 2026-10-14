@@ -47,6 +47,13 @@ def test_strength_from_value_is_monotonic_and_ends_at_super():
     assert LEVELS["iniciante"].error_rate == 0  # presets clássicos sem o modelo de erro
 
 
+def test_maia_equivalent_labels():
+    from argus.chess.strength import maia_equivalent
+
+    assert maia_equivalent(10) == "abaixo do Maia 1100" and maia_equivalent(30) == "≈ Maia 1100"
+    assert maia_equivalent(50) == "≈ Maia 1500" and maia_equivalent(85) == "acima do Maia 1900"
+
+
 def test_position_difficulty():
     b = chess.Board()
     b.push_san("e4")

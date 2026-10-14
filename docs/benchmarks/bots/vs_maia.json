@@ -1,0 +1,118 @@
+{
+  "games_per_pair": 4,
+  "time_per_move_s": 0.05,
+  "seed": 2026,
+  "engine": "Stockfish 16",
+  "elapsed_s": 162.1,
+  "standings": [
+    {
+      "bot": "Maia 1900",
+      "points": 16.0,
+      "games": 20,
+      "w": 15,
+      "d": 2,
+      "l": 3
+    },
+    {
+      "bot": "Maia 1500",
+      "points": 13.5,
+      "games": 20,
+      "w": 12,
+      "d": 3,
+      "l": 5
+    },
+    {
+      "bot": "Equilibrado 50",
+      "points": 13.0,
+      "games": 20,
+      "w": 12,
+      "d": 2,
+      "l": 6
+    },
+    {
+      "bot": "Maia 1100",
+      "points": 9.5,
+      "games": 20,
+      "w": 9,
+      "d": 1,
+      "l": 10
+    },
+    {
+      "bot": "Equilibrado 30",
+      "points": 8.0,
+      "games": 20,
+      "w": 8,
+      "d": 0,
+      "l": 12
+    },
+    {
+      "bot": "Equilibrado 10",
+      "points": 0.0,
+      "games": 20,
+      "w": 0,
+      "d": 0,
+      "l": 20
+    }
+  ],
+  "head_to_head": {
+    "Equilibrado 10": {
+      "Equilibrado 10": 0.0,
+      "Equilibrado 30": 0.0,
+      "Equilibrado 50": 0.0,
+      "Maia 1100": 0.0,
+      "Maia 1500": 0.0,
+      "Maia 1900": 0.0
+    },
+    "Equilibrado 30": {
+      "Equilibrado 10": 4.0,
+      "Equilibrado 30": 0.0,
+      "Equilibrado 50": 1.0,
+      "Maia 1100": 2.0,
+      "Maia 1500": 0.0,
+      "Maia 1900": 1.0
+    },
+    "Equilibrado 50": {
+      "Equilibrado 10": 4.0,
+      "Equilibrado 30": 3.0,
+      "Equilibrado 50": 0.0,
+      "Maia 1100": 3.0,
+      "Maia 1500": 1.5,
+      "Maia 1900": 1.5
+    },
+    "Maia 1100": {
+      "Equilibrado 10": 4.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 50": 1.0,
+      "Maia 1100": 0.0,
+      "Maia 1500": 1.5,
+      "Maia 1900": 1.0
+    },
+    "Maia 1500": {
+      "Equilibrado 10": 4.0,
+      "Equilibrado 30": 4.0,
+      "Equilibrado 50": 2.5,
+      "Maia 1100": 2.5,
+      "Maia 1500": 0.0,
+      "Maia 1900": 0.5
+    },
+    "Maia 1900": {
+      "Equilibrado 10": 4.0,
+      "Equilibrado 30": 3.0,
+      "Equilibrado 50": 2.5,
+      "Maia 1100": 3.0,
+      "Maia 1500": 3.5,
+      "Maia 1900": 0.0
+    }
+  },
+  "elo_estimate": {
+    "anchor": "Maia 1500",
+    "ratings": {
+      "Equilibrado 10": 890,
+      "Equilibrado 30": 1314,
+      "Equilibrado 50": 1483,
+      "Maia 1100": 1366,
+      "Maia 1500": 1500,
+      "Maia 1900": 1591
+    }
+  }
+}

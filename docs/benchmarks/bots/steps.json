@@ -1,0 +1,196 @@
+{
+  "games_per_pair": 2,
+  "time_per_move_s": 0.05,
+  "seed": 2026,
+  "engine": "Stockfish 16",
+  "elapsed_s": 304.1,
+  "standings": [
+    {
+      "bot": "Equilibrado 90",
+      "points": 15.5,
+      "games": 16,
+      "w": 15,
+      "d": 1,
+      "l": 0
+    },
+    {
+      "bot": "Equilibrado 80",
+      "points": 14.5,
+      "games": 16,
+      "w": 14,
+      "d": 1,
+      "l": 1
+    },
+    {
+      "bot": "Equilibrado 70",
+      "points": 12.0,
+      "games": 16,
+      "w": 12,
+      "d": 0,
+      "l": 4
+    },
+    {
+      "bot": "Equilibrado 60",
+      "points": 10.0,
+      "games": 16,
+      "w": 10,
+      "d": 0,
+      "l": 6
+    },
+    {
+      "bot": "Equilibrado 50",
+      "points": 6.5,
+      "games": 16,
+      "w": 6,
+      "d": 1,
+      "l": 9
+    },
+    {
+      "bot": "Equilibrado 40",
+      "points": 6.0,
+      "games": 16,
+      "w": 6,
+      "d": 0,
+      "l": 10
+    },
+    {
+      "bot": "Equilibrado 30",
+      "points": 4.0,
+      "games": 16,
+      "w": 4,
+      "d": 0,
+      "l": 12
+    },
+    {
+      "bot": "Equilibrado 20",
+      "points": 3.5,
+      "games": 16,
+      "w": 3,
+      "d": 1,
+      "l": 12
+    },
+    {
+      "bot": "Equilibrado 10",
+      "points": 0.0,
+      "games": 16,
+      "w": 0,
+      "d": 0,
+      "l": 16
+    }
+  ],
+  "head_to_head": {
+    "Equilibrado 10": {
+      "Equilibrado 10": 0.0,
+      "Equilibrado 20": 0.0,
+      "Equilibrado 30": 0.0,
+      "Equilibrado 40": 0.0,
+      "Equilibrado 50": 0.0,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 20": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 0.0,
+      "Equilibrado 30": 0.0,
+      "Equilibrado 40": 1.0,
+      "Equilibrado 50": 0.5,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 30": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 2.0,
+      "Equilibrado 30": 0.0,
+      "Equilibrado 40": 0.0,
+      "Equilibrado 50": 0.0,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 40": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 1.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 0.0,
+      "Equilibrado 50": 1.0,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 50": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 1.5,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 1.0,
+      "Equilibrado 50": 0.0,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 60": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 2.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 2.0,
+      "Equilibrado 50": 2.0,
+      "Equilibrado 60": 0.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 70": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 2.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 2.0,
+      "Equilibrado 50": 2.0,
+      "Equilibrado 60": 2.0,
+      "Equilibrado 70": 0.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.0
+    },
+    "Equilibrado 80": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 2.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 2.0,
+      "Equilibrado 50": 2.0,
+      "Equilibrado 60": 2.0,
+      "Equilibrado 70": 2.0,
+      "Equilibrado 80": 0.0,
+      "Equilibrado 90": 0.5
+    },
+    "Equilibrado 90": {
+      "Equilibrado 10": 2.0,
+      "Equilibrado 20": 2.0,
+      "Equilibrado 30": 2.0,
+      "Equilibrado 40": 2.0,
+      "Equilibrado 50": 2.0,
+      "Equilibrado 60": 2.0,
+      "Equilibrado 70": 2.0,
+      "Equilibrado 80": 1.5,
+      "Equilibrado 90": 0.0
+    }
+  },
+  "elo_estimate": {
+    "anchor": "média = 1500",
+    "ratings": {
+      "Equilibrado 10": 941,
+      "Equilibrado 20": 1237,
+      "Equilibrado 30": 1268,
+      "Equilibrado 40": 1383,
+      "Equilibrado 50": 1410,
+      "Equilibrado 60": 1605,
+      "Equilibrado 70": 1728,
+      "Equilibrado 80": 1900,
+      "Equilibrado 90": 2029
+    }
+  }
+}
