@@ -23,6 +23,9 @@
   Também instala o PyInstaller (para scripts\package.ps1).
 .PARAMETER Shortcut
   Cria um atalho "ARGUS Chess Vision" na Área de Trabalho (Windows).
+.PARAMETER WithMaia
+  Também instala o Maia (bots que jogam como humanos de ~1100/1500/1900): lc0 v0.31.2 oficial
+  (CPU, dnnl) e os pesos maia-1100/1500/1900 do CSSLab (GPL-3.0), com SHA256 fixo, em engines\.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Shortcut
@@ -33,7 +36,8 @@ param(
   [switch]$SkipStockfish,
   [switch]$SkipFixtures,
   [switch]$WithPackaging,
-  [switch]$Shortcut
+  [switch]$Shortcut,
+  [switch]$WithMaia
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest fica muito mais rápido sem barra
@@ -187,6 +191,35 @@ if ($SkipStockfish) {
     Write-Host "    $($asset.File) não roda neste processador; tentando a próxima variante"
   }
   if (-not $installed) { throw "Nenhuma variante do Stockfish funcionou neste processador" }
+}
+
+# --------------------------------------------------------------- 4b. Maia (opcional)
+$MaiaWeights = @(
+  @{ File = "maia-1100.pb.gz"; Sha = "e1cf1cd0c96b8a4fa6a275f4b9fd54ed1ffebf9fe44641b9fceded310e9619c4" },
+  @{ File = "maia-1500.pb.gz"; Sha = "35ab6f20421d59e1df3b17c5a5016947af4c6761368ef84044a9a9c7619a9a00" },
+  @{ File = "maia-1900.pb.gz"; Sha = "e2f565f42d7cd9f122557e6dc4eb84e5bbaedceda1d404dc485d3611c7c97a12" }
+)
+if ($WithMaia) {
+  Write-Step "4b Maia (lc0 + redes humanas 1100/1500/1900, GPL-3.0)"
+  $MaiaDir = Join-Path $Engines "maia"
+  $Lc0Dir = Join-Path $Engines "lc0"
+  New-Item -ItemType Directory -Force -Path $MaiaDir, $Lc0Dir | Out-Null
+  foreach ($w in $MaiaWeights) {
+    $file = Get-Pinned "https://github.com/CSSLab/maia-chess/releases/download/v1.0/$($w.File)" $w.File $w.Sha
+    Copy-Item -Force $file (Join-Path $MaiaDir $w.File)
+  }
+  if ($OnWindows) {
+    $lc0Zip = Get-Pinned "https://github.com/LeelaChessZero/lc0/releases/download/v0.31.2/lc0-v0.31.2-windows-cpu-dnnl.zip" `
+      "lc0-v0.31.2-windows-cpu-dnnl.zip" "d4de6545a3d7668f6c7419a2507252eb43ac46d7d730817088a9106d093214f3"
+    $tmp = Join-Path $Downloads "lc0-extract"
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    Expand-Any $lc0Zip $tmp
+    Get-ChildItem $tmp -File | Where-Object { $_.Extension -in ".exe", ".dll" -or $_.Name -like "*LICENSE*" -or $_.Name -eq "COPYING" } |
+      ForEach-Object { Copy-Item -Force $_.FullName $Lc0Dir }
+    Write-Host "    lc0 em $Lc0Dir"
+  } else {
+    Write-Host "    Linux: compile o lc0 com scripts/install.sh --with-maia (não há binário oficial)" -ForegroundColor Yellow
+  }
 }
 
 # --------------------------------------------------------------- 5. fixtures

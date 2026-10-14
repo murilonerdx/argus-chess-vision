@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Instalador completo (Linux x86-64): baixa tudo de uma vez para ./vendor e reaproveita depois.
-# Equivalente a scripts/install.ps1. Uso: scripts/install.sh [--offline] [--skip-stockfish] [--skip-fixtures]
+# Equivalente a scripts/install.ps1. Uso: scripts/install.sh [--offline] [--skip-stockfish] [--skip-fixtures] [--with-maia]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OFFLINE=0; SKIP_SF=0; SKIP_FIX=0
+OFFLINE=0; SKIP_SF=0; SKIP_FIX=0; WITH_MAIA=0
 for a in "$@"; do
   case "$a" in
     --offline) OFFLINE=1 ;;
     --skip-stockfish) SKIP_SF=1 ;;
     --skip-fixtures) SKIP_FIX=1 ;;
+    --with-maia) WITH_MAIA=1 ;;
     *) echo "opção desconhecida: $a" >&2; exit 2 ;;
   esac
 done
@@ -82,6 +83,38 @@ else
     echo "    $1 não roda neste processador; tentando a próxima variante"
   done
   [ "$ok" = 1 ] || { echo "Nenhuma variante do Stockfish funcionou" >&2; exit 1; }
+fi
+
+# Maia (opcional): pesos do CSSLab + lc0 compilado da tag oficial (não há binário Linux oficial).
+if [ "$WITH_MAIA" = 1 ]; then
+  step "4b Maia (lc0 v0.31.2 + redes 1100/1500/1900, GPL-3.0)"
+  mkdir -p "$ENGINES/maia" "$ENGINES/lc0"
+  for entry in \
+    "maia-1100.pb.gz e1cf1cd0c96b8a4fa6a275f4b9fd54ed1ffebf9fe44641b9fceded310e9619c4" \
+    "maia-1500.pb.gz 35ab6f20421d59e1df3b17c5a5016947af4c6761368ef84044a9a9c7619a9a00" \
+    "maia-1900.pb.gz e2f565f42d7cd9f122557e6dc4eb84e5bbaedceda1d404dc485d3611c7c97a12"; do
+    set -- $entry
+    cp "$(pinned "https://github.com/CSSLab/maia-chess/releases/download/v1.0/$1" "$1" "$2")" "$ENGINES/maia/$1"
+  done
+  if [ -x "$ENGINES/lc0/lc0" ]; then
+    echo "    lc0 já instalado"
+  else
+    command -v g++ >/dev/null || { echo "g++ é necessário para compilar o lc0" >&2; exit 1; }
+    eigen="$(pinned "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.bz2" eigen-3.4.0.tar.bz2 \
+      b4c198460eba6f28d34894e3a5710998818515104d6e74e5cc331ce31e46e626)"
+    build="$VENDOR/lc0-build"; rm -rf "$build"; mkdir -p "$build"
+    git clone -q --depth 1 --branch v0.31.2 https://github.com/LeelaChessZero/lc0.git "$build/src"
+    tar -xjf "$eigen" -C "$build"
+    mkdir -p "$build/pc"
+    printf 'prefix=%s\nName: Eigen3\nDescription: Eigen\nVersion: 3.4.0\nCflags: -I${prefix}\n' "$build/eigen-3.4.0" > "$build/pc/eigen3.pc"
+    "$UV" venv -q "$build/tools" && "$UV" pip install -q --python "$build/tools/bin/python" meson ninja
+    ( cd "$build/src" && PATH="$build/tools/bin:$PATH" PKG_CONFIG_PATH="$build/pc" \
+        meson setup build/release --buildtype=release -Dgtest=false -Dopenblas=false -Dmkl=false -Ddnnl=false \
+          -Dopencl=false -Dcudnn=false -Dplain_cuda=false -Donednn=false -Dispc=false -Ddx=false >/dev/null \
+      && PATH="$build/tools/bin:$PATH" ninja -C build/release )
+    cp "$build/src/build/release/lc0" "$ENGINES/lc0/lc0"
+    cp "$build/src/COPYING" "$ENGINES/lc0/COPYING"
+  fi
 fi
 
 if [ "$SKIP_FIX" = 1 ] || [ "$OFFLINE" = 1 ]; then
