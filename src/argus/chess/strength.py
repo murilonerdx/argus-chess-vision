@@ -17,7 +17,7 @@ import enum
 import itertools
 import math
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
@@ -348,11 +348,14 @@ def weigh_candidates(
     rival: HumanReplies | None = None,
     natural: bool = False,
     remaining_s: float | None = None,
+    extra_bonus: Mapping[str, float] | None = None,
 ) -> list[Candidate]:
     """Candidatos aceitos pelo nível com o peso de sorteio de cada um (vazio se não houver linha).
 
     ``natural``: a temperatura varia com a dificuldade da posição (erra pouco em lances óbvios,
     mais em posições complexas/táticas) e com o relógio (``remaining_s``).
+    ``extra_bonus``: descontos extras por lance (cp), ex.: chances práticas do Armadilheiro — somados aos
+    da personalidade, com o mesmo limite e a mesma escala; nunca liberam lance fora do teto.
     """
     color = board.turn
     scored: list[tuple[str, int]] = []
@@ -395,11 +398,13 @@ def weigh_candidates(
     for uci, value, loss in pool:
         bonus = learned_bonus(stats.get(uci), strength.learning_bonus_cp)
         extra = 0.0
-        if temperature > 0 and (style != PlayStyle.BALANCED or pers is not None):
+        if temperature > 0 and (style != PlayStyle.BALANCED or pers is not None or extra_bonus):
             tags = set(move_tags(board, chess.Move.from_uci(uci)))
             extra += _style_bonus(tags, style)
             if pers is not None:
                 extra += _personality_bonus(board, uci, tags, value, wdls.get(uci), pers, known, rival)
+            if extra_bonus:
+                extra += extra_bonus.get(uci, 0.0)
             extra = max(-MAX_BONUS_CP, min(MAX_BONUS_CP, extra)) * style_scale  # limite evita exageros
         # sem corte em zero: um bônus maior que a perda continua aumentando a preferência
         effs.append((uci, loss, bonus, loss - bonus - extra))
@@ -496,6 +501,10 @@ class MovePolicy:
         p = f" · {self.personality.label}" if self.personality is not None else ""
         return f"{self.strength.label}{p}"
 
+    def move_bonus(self, board: chess.Board, analysis: EngineAnalysis) -> Mapping[str, float] | None:
+        """Descontos extras por lance (cp); subclasses usam (ex.: ``traps.TrapPolicy``)."""
+        return None
+
     def choose(self, board: chess.Board, analysis: EngineAnalysis) -> MoveChoice | None:
         remaining = self.clock(board.turn) if self.clock is not None else None
         choice = choose_move(
@@ -510,6 +519,7 @@ class MovePolicy:
             rival=self.rival,
             natural=self.natural,
             remaining_s=remaining,
+            extra_bonus=self.move_bonus(board, analysis),
         )
         if self.natural:
             scored = [

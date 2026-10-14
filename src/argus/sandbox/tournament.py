@@ -1,7 +1,8 @@
 """Partidas bot × bot (sem visão) e torneio entre personalidades, com classificação e rating.
 
 Cada bot = personalidade + força (0–100) ou uma rede Maia. As partidas usam a mesma política dos
-bots do laboratório; o Stockfish é compartilhado (uma análise MultiPV por lance).
+bots do laboratório; o Stockfish é compartilhado (uma análise MultiPV por lance; o Armadilheiro faz
+também a sua busca curta de chances práticas com ele).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from argus.chess.openings import OpeningBook
 from argus.chess.personality import personality
 from argus.chess.stockfish_client import StockfishClient
 from argus.chess.strength import MovePolicy, line_value, strength_from_value
+from argus.chess.traps import TrapEngine, TrapPolicy, model_for_rating
 from argus.storage.progress import ProgressStore, initial_bot_rating
 
 log = logging.getLogger(__name__)
@@ -43,11 +45,18 @@ class BotSpec:
 
 
 class _Policy:
-    """Adapta MovePolicy/MaiaPolicy para o laço de partida."""
+    """Adapta MovePolicy/MaiaPolicy/TrapPolicy para o laço de partida.
 
-    def __init__(self, spec: BotSpec, openings: OpeningBook | None, seed: int | None) -> None:
+    ``engine``: o motor compartilhado do torneio — o Armadilheiro o usa (na mesma thread, entre as
+    análises do lance) para as chances práticas.
+    """
+
+    def __init__(
+        self, spec: BotSpec, openings: OpeningBook | None, seed: int | None, engine: TrapEngine | None = None
+    ) -> None:
         self.spec = spec
         self.maia_client = None
+        self.trap_policy: TrapPolicy | None = None
         if spec.maia is not None:
             from argus.chess.maia import MaiaClient, MaiaPolicy
 
@@ -55,19 +64,30 @@ class _Policy:
             self.policy: object = MaiaPolicy(self.maia_client, seed=seed)
             self.multipv = 1
         else:
-            pol = MovePolicy(
-                strength_from_value(spec.strength),
-                seed=seed,
-                personality=personality(spec.personality),
-                openings=openings,
-                natural=True,
-            )
+            pers = personality(spec.personality)
+            strength = strength_from_value(spec.strength)
+            if pers.trap_weight > 0:
+                # sem relógio no torneio: orçamento curto fixo (``traps.trap_budget(None)``)
+                self.trap_policy = TrapPolicy(
+                    strength,
+                    seed=seed,
+                    personality=pers,
+                    openings=openings,
+                    natural=True,
+                    engine=engine,
+                    human_model=model_for_rating(spec.default_rating),
+                )
+                pol: MovePolicy = self.trap_policy
+            else:
+                pol = MovePolicy(strength, seed=seed, personality=pers, openings=openings, natural=True)
             self.policy = pol
             self.multipv = max(1, pol.strength.multipv)
 
     def close(self) -> None:
         if self.maia_client is not None:
             self.maia_client.close()
+        if self.trap_policy is not None:
+            self.trap_policy.close()
 
 
 ADJ_WIN_CP = 700  # adjudicação (como em torneios de motores): vantagem decisiva…
@@ -163,7 +183,8 @@ def run_tournament(
                 break
             seed += 1
             white_spec, black_spec = (a, b) if g % 2 == 0 else (b, a)
-            pw, pb = _Policy(white_spec, openings, seed), _Policy(black_spec, openings, seed + 1000)
+            pw = _Policy(white_spec, openings, seed, client)
+            pb = _Policy(black_spec, openings, seed + 1000, client)
             try:
                 _board, result = play_bot_game(pw, pb, client, time_s, max_plies, stop)
             finally:

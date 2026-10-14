@@ -7,6 +7,8 @@
   aberturas e o gráfico de avaliação da linha planejada.
 * "Usar como plano" envia a linha para o Monitor, que acompanha se o plano está sendo seguido
   na partida real e se ainda vale.
+* "Armadilhas práticas": lances que armam armadilhas contra um modelo humano (Maia, você ou o
+  livro), calculados em segundo plano com um Stockfish próprio (``argus.chess.traps``).
 
 Tabuleiro só deste app; nada é clicado em outras janelas.
 """
@@ -40,13 +42,19 @@ from argus.chess.coach import MoveReview, line_cp_white, pov, review_move
 from argus.chess.minigames import guess_points, plan_challenge
 from argus.chess.openings import book_if_ready
 from argus.chess.plan import Plan
-from argus.chess.stockfish_client import AnalysisService, StockfishClient
+from argus.chess.stockfish_client import (
+    AnalysisService,
+    EngineOptions,
+    EngineUnavailableError,
+    StockfishClient,
+)
 from argus.domain.types import EngineAnalysis, Orientation
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.storage.progress import ACHIEVEMENTS, ProgressStore
 from argus.ui.components.candidates_panel import CandidatesPanel, candidate_color
 from argus.ui.components.chess_board_widget import BoardArrow, ChessBoardWidget
 from argus.ui.components.eval_chart import ChartMarker, EvalChart
+from argus.ui.components.traps_panel import TrapsPanel
 from argus.ui.session_manager import SessionManager
 from argus.ui.sounds import play as play_sound
 
@@ -167,7 +175,7 @@ class PlannerPage(QWidget):
             "Opções nesta posição", allow_play=True, play_hint=" 'Jogar' coloca o lance no tabuleiro."
         )
         self.cands.set_play_enabled(True)
-        self.cands.selected.connect(lambda _u: self._paint_arrows())
+        self.cands.selected.connect(self._candidate_clicked)
         self.cands.playRequested.connect(self._play_uci)
         side.addWidget(self.cands, 2)
         self.human_lbl = QLabel("")
@@ -176,6 +184,10 @@ class PlannerPage(QWidget):
             "Rede Maia (CSSLab): probabilidade de uma pessoa de ~1500 no Lichess jogar cada lance nesta posição"
         )
         side.addWidget(self.human_lbl)
+        self.traps = TrapsPanel(self._make_trap_engine, self.services.settings.extra, self._progress)
+        self.traps.arrowsChanged.connect(self._paint_arrows)
+        self.traps.changed.connect(self._update_traps)
+        side.addWidget(self.traps)
 
         known_box = QGroupBox("Jogadas conhecidas (livro de aberturas)")
         kl = QVBoxLayout(known_box)
@@ -278,7 +290,31 @@ class PlannerPage(QWidget):
             if self._submitted == a.position_id:
                 self._submitted = None
             self._refresh_chart(board)
+            if a.position_id == board.fen():
+                self._update_traps()  # análise principal terminou: vez das armadilhas
             self._pump()
+
+    # ------------------------------------------------------- armadilhas
+    def _make_trap_engine(self) -> StockfishClient | None:
+        """Stockfish PRÓPRIO do painel de armadilhas (1 thread: muitas buscas curtas)."""
+        try:
+            return StockfishClient(
+                self.services.settings.stockfish_path or None, EngineOptions(threads=1, hash_mb=32)
+            )
+        except EngineUnavailableError:
+            return None
+
+    def _update_traps(self) -> None:
+        board, _, _ = self.game.snapshot()
+        a = self.cache.get(board.fen())
+        hide = self.guess_cb.isChecked() and board.turn == self.my_color()
+        self.traps.update_position(board, self.my_color(), a is not None and a.complete, hide)
+
+    def _candidate_clicked(self, _uci: str) -> None:
+        if self.traps.selected is not None:
+            self.traps.clear_selection()  # redesenha as setas pelo sinal
+        else:
+            self._paint_arrows()
 
     # --------------------------------------------------------- posição
     def _changed_threadsafe(self) -> None:
@@ -479,6 +515,7 @@ class PlannerPage(QWidget):
 
     def _refresh(self) -> None:
         board, _, _ = self.game.snapshot()
+        self._update_traps()  # posição nova cancela o cálculo anterior
         self.board.update()
         start = chess.Board(self.start_fen)
         sans: list[str] = []
@@ -580,6 +617,9 @@ class PlannerPage(QWidget):
         self._paint_arrows()
 
     def _paint_arrows(self) -> None:
+        if self.traps.selected is not None:  # lance-armadilha + erro provável
+            self.board.set_arrows(self.traps.arrows())
+            return
         arrows = []
         chosen = self.cands.chosen or (self.cands.candidates[0].move_uci if self.cands.candidates else None)
         for c in self.cands.candidates:
@@ -654,6 +694,7 @@ class PlannerPage(QWidget):
         self.plan_msg.setText(f"Plano enviado ao Monitor: {plan.label}")
 
     def shutdown(self) -> None:
+        self.traps.shutdown()
         maia, self._maia = self._maia, False
         if maia not in (None, False):
             maia.close()  # type: ignore[attr-defined]

@@ -2,7 +2,8 @@
 
 Uma personalidade só dá "descontos" (em centipeões) a certos tipos de lance entre os candidatos
 que o nível de força já aceita — ela muda o estilo, nunca libera um lance fora do teto de perda.
-Cada uma tem nome, cor do avatar, aberturas favoritas e frases para a narração.
+Cada uma tem nome, cor do avatar, aberturas favoritas e frases para a narração. O Armadilheiro
+usa a busca de chances práticas (``argus.chess.traps``) para preferir lances que armam armadilhas.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ class Personality:
     chaos_weight: float = 0.0  # cp por 100% de chance de resultado decisivo — busca posições vivas
     trade_when_ahead: float = 0.0  # desconto para trocas quando já está ganhando (≥ +1,5)
     rival: bool = False  # usa o que sabe dos SEUS lances para preparar armadilhas
+    # Peso do ganho prático esperado contra um modelo humano (``traps.TrapPolicy``): desconto =
+    # peso × gain_cp. 0 = não procura armadilhas.
+    trap_weight: float = 0.0
     phrases: tuple[str, ...] = ()
 
     @property
@@ -109,6 +113,15 @@ PERSONALITIES: dict[str, Personality] = {
             "#ff7eb6",
             rival=True,
             phrases=("Eu conheço essa sua jogada…", "Já vi você errar aqui.", "Preparei algo para você."),
+        ),
+        Personality(
+            "armadilheiro",
+            "Armadilheiro",
+            "Prefere lances que armam armadilhas práticas: a resposta natural de um humano perde.",
+            "#f0883e",
+            book_bonus=20,
+            trap_weight=1.0,
+            phrases=("Cuidado onde pisa…", "Esse peão parece de graça, não?", "Será que você vê?"),
         ),
     )
 }
