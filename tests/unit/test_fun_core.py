@@ -37,10 +37,14 @@ def test_strength_from_value_is_monotonic_and_ends_at_super():
     levels = [strength_from_value(v) for v in range(0, 100, 5)]
     temps = [lv.temperature_cp for lv in levels]
     losses = [lv.max_loss_cp for lv in levels]
+    rates = [lv.error_rate for lv in levels]
     assert temps == sorted(temps, reverse=True) and losses == sorted(losses, reverse=True)
+    assert rates == sorted(rates, reverse=True) and rates[0] == pytest.approx(0.85) and rates[-1] < 0.1
+    assert strength_from_value(99).error_rate < 0.02
+    assert strength_from_value(40).error_rate == pytest.approx(0.45)  # ~Maia 1100–1500 na medição
     assert strength_from_value(100).temperature_cp == 0 and strength_from_value(150).multipv == 1
-    assert strength_from_value(-5).key == "forca-0"
-    assert strength_from_value(45).max_loss_cp < LEVELS["iniciante"].max_loss_cp
+    assert strength_from_value(-5).key == "forca-0" and strength_from_value(40).multipv == 20
+    assert LEVELS["iniciante"].error_rate == 0  # presets clássicos sem o modelo de erro
 
 
 def test_position_difficulty():
@@ -92,8 +96,9 @@ def test_personalities_change_preferences_not_the_ceiling():
     }
     assert probs["atacante"]["c4f7"] > probs["equilibrado"]["c4f7"] > probs["muralha"]["c4f7"]
     assert probs["posicional"]["e1g1"] > probs["equilibrado"]["e1g1"]
-    strong = strength_from_value(95)  # teto de perda menor: o sacrifício (-0,7) sai do sorteio
-    assert "c4f7" not in pick_probabilities(weigh_candidates(b, an, strong, pers=personality("atacante")))
+    strong = strength_from_value(95)  # forte: o estilo pesa pouco e o sacrifício (-0,7) sai bem menos
+    p_strong = pick_probabilities(weigh_candidates(b, an, strong, pers=personality("atacante")))["c4f7"]
+    assert p_strong < 0.1 and p_strong < probs["atacante"]["c4f7"] / 3
     assert set(PERSONALITIES) >= {"atacante", "muralha", "gambiteiro", "caotico", "posicional", "rival"}
 
 
@@ -272,3 +277,14 @@ def test_policy_counter_uses_personality(tmp_path):
     freq = Counter(pol.choose(b, an).move.uci() for _ in range(300))  # type: ignore[union-attr]
     assert freq["c4f7"] > 30 and pol.last_difficulty is not None
     assert pol.label == "Força 50 · Atacante"
+
+
+def test_error_model_mixes_good_play_with_occasional_blunders():
+    b = chess.Board()
+    an = _an(b, [("e2e4", 40, None), ("d2d4", 35, None), ("g1f3", 30, None), ("g2g4", -260, None)])
+    weak = pick_probabilities(weigh_candidates(b, an, strength_from_value(0)))
+    mid = pick_probabilities(weigh_candidates(b, an, strength_from_value(60)))
+    assert abs(sum(weak.values()) - 1) < 1e-9
+    # o erro grave existe, mas é raro, e mais raro quanto maior a força
+    assert 0.02 < weak["g2g4"] < 0.25 and mid["g2g4"] < weak["g2g4"] / 3
+    assert weak["e2e4"] + weak["d2d4"] + weak["g1f3"] > 0.75

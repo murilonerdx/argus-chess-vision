@@ -14,6 +14,7 @@ reflexão nem qualquer ajuste voltado a sistemas de detecção de plataformas �
 from __future__ import annotations
 
 import enum
+import itertools
 import math
 import random
 from collections.abc import Callable
@@ -38,6 +39,11 @@ class StrengthLevel:
     temperature_cp: float  # 0 = sempre a melhor linha
     max_loss_cp: int  # nunca escolhe lance que perca mais do que isso (vs. a melhor linha)
     learning_bonus_cp: float  # quanto um histórico 100% vitorioso "desconta" da perda
+    # Modelo de "erro ocasional" (força contínua): na maioria dos lances joga bem
+    # (temperature_cp baixa); com probabilidade error_rate escolhe com error_temperature_cp
+    # (pode ser um erro de verdade). 0 = desligado (presets clássicos).
+    error_rate: float = 0.0
+    error_temperature_cp: float = 0.0
 
 
 LEVELS: dict[str, StrengthLevel] = {
@@ -166,28 +172,55 @@ def _style_bonus(tags: set[Tag], style: PlayStyle) -> float:
 PRESET_VALUES = {"iniciante": 15, "convencional": 45, "forte": 75, "super": 100}
 
 
-def strength_from_value(value: float) -> StrengthLevel:
-    """Força contínua: 0 = muito fraco, 100 = Super inteligente (sempre a melhor linha).
+# Fraqueza interna por valor do controle (0–100). A força cresce MUITO rápido quando a taxa de
+# erro cai de ~45% para ~30%, e pouco acima disso; por isso o controle dedica mais pontos a essa
+# faixa. Pontos ajustados com partidas contra as redes Maia (docs/benchmarks/bots/).
+_WEAKNESS_CURVE = (
+    (0, 1.6),
+    (10, 1.4),
+    (20, 1.25),
+    (30, 1.12),
+    (40, 1.0),
+    (50, 0.92),
+    (60, 0.84),
+    (70, 0.76),
+    (80, 0.65),
+    (90, 0.45),
+    (99, 0.1),
+)
 
-    Interpola temperatura, teto de perda e nº de linhas entre os presets; o resultado é
-    ordenado (mais força = menos perda média), o que ``scripts/strength_ladder.py`` mede.
-    """
+
+def weakness(value: float) -> float:
+    v = max(0.0, min(99.0, float(value)))
+    for (v0, w0), (v1, w1) in itertools.pairwise(_WEAKNESS_CURVE):
+        if v0 <= v <= v1:
+            return w0 + (w1 - w0) * (v - v0) / (v1 - v0)
+    return _WEAKNESS_CURVE[-1][1]
+
+
+def strength_from_weakness(w: float, key: str = "", label: str = "") -> StrengthLevel:
+    """Modelo de erro ocasional: joga bem na maioria dos lances e, com taxa que cresce com ``w``,
+    comete um erro sorteado entre muitas linhas (erros maiores quando ``w`` > 1)."""
+    error_rate = min(0.85, 0.45 * w**1.5)
+    return StrengthLevel(
+        key or f"fraqueza-{w:.2f}",
+        label or f"Fraqueza {w:.2f}",
+        f"Joga bem na maioria dos lances; erra em ~{error_rate * 100:.0f}% deles (mais em posições difíceis).",
+        round(6 + 14 * min(w, 1.4)),
+        6.0 + 30.0 * min(w, 1.0),
+        int(300 + 900 * w),
+        15.0 + 45.0 * min(w, 1.0),
+        error_rate,
+        250.0 + 250.0 * max(0.0, w - 1.0),
+    )
+
+
+def strength_from_value(value: float) -> StrengthLevel:
+    """Força contínua: 0 = muito fraco, 100 = Super inteligente (sempre a melhor linha)."""
     v = max(0, min(100, round(value)))
     if v >= 100:
         return replace(LEVELS["super"], key="forca-100", label="Força 100 (Super inteligente)")
-    t = v / 100.0
-    temperature = 200.0 * (1.0 - t) ** 1.6 + 8.0
-    max_loss = int(50 + 750 * (1.0 - t) ** 1.3)
-    multipv = round(8 - 4 * t)
-    return StrengthLevel(
-        f"forca-{v}",
-        f"Força {v}",
-        f"Sorteia entre {multipv} linhas; perde no máximo {max_loss / 100:.1f} peão por lance.",
-        multipv,
-        temperature,
-        max_loss,
-        15.0 + 45.0 * (1.0 - t),
-    )
+    return strength_from_weakness(weakness(v), f"forca-{v}", f"Força {v}")
 
 
 # --------------------------------------------------------- dificuldade da posição
@@ -331,31 +364,43 @@ def weigh_candidates(
     pool = [(u, v, best - v) for u, v in scored if best - v <= strength.max_loss_cp]
     stats = book.move_stats(board) if book is not None and strength.learning_bonus_cp > 0 else {}
     temperature = strength.temperature_cp
+    err_rate = strength.error_rate
+    err_temp = strength.error_temperature_cp
     if natural and temperature > 0:
-        temperature *= DIFFICULTY_FACTOR[position_difficulty(board, scored)] * time_pressure_factor(
-            remaining_s
-        )
-    cands: list[Candidate] = []
+        factor = DIFFICULTY_FACTOR[position_difficulty(board, scored)] * time_pressure_factor(remaining_s)
+        temperature *= factor
+        err_temp *= factor
+        err_rate = min(0.9, err_rate * factor)
+    # quanto o estilo pesa: bots fortes têm estilo, mas ele pesa menos que a avaliação
+    style_scale = min(
+        1.0, (strength.temperature_cp + strength.error_rate * strength.error_temperature_cp) / 60.0
+    )
+    effs: list[tuple[str, int, float, float]] = []  # uci, perda, bônus aprendido, perda efetiva
     for uci, value, loss in pool:
         bonus = learned_bonus(stats.get(uci), strength.learning_bonus_cp)
-        if temperature <= 0:
-            w = 1.0 if loss == 0 else 0.0
-        else:
-            extra = 0.0
-            if style != PlayStyle.BALANCED or pers is not None:
-                tags = set(move_tags(board, chess.Move.from_uci(uci)))
-                extra += _style_bonus(tags, style)
-                if pers is not None:
-                    extra += _personality_bonus(board, uci, tags, value, wdls.get(uci), pers, known, rival)
-                # bots fortes têm estilo, mas ele pesa menos que a avaliação; limite evita exageros
-                extra = max(-MAX_BONUS_CP, min(MAX_BONUS_CP, extra)) * min(
-                    1.0, strength.temperature_cp / 60.0
-                )
-            # sem corte em zero: um bônus maior que a perda continua aumentando a preferência
-            eff = loss - bonus - extra
-            w = math.exp(-eff / temperature)
-        cands.append(Candidate(uci, loss, bonus, w))
-    return cands
+        extra = 0.0
+        if temperature > 0 and (style != PlayStyle.BALANCED or pers is not None):
+            tags = set(move_tags(board, chess.Move.from_uci(uci)))
+            extra += _style_bonus(tags, style)
+            if pers is not None:
+                extra += _personality_bonus(board, uci, tags, value, wdls.get(uci), pers, known, rival)
+            extra = max(-MAX_BONUS_CP, min(MAX_BONUS_CP, extra)) * style_scale  # limite evita exageros
+        # sem corte em zero: um bônus maior que a perda continua aumentando a preferência
+        effs.append((uci, loss, bonus, loss - bonus - extra))
+    if temperature <= 0:
+        return [Candidate(u, loss, b, 1.0 if loss == 0 else 0.0) for u, loss, b, _ in effs]
+    base = min(e for *_, e in effs)  # estabilidade numérica
+
+    def dist(temp: float) -> list[float]:
+        ws = [math.exp(-(e - base) / temp) for *_, e in effs]
+        total = sum(ws)
+        return [w / total for w in ws]
+
+    weights = dist(temperature)
+    if err_rate > 0 and err_temp > 0:
+        # mistura: (1 − taxa) × "jogando bem" + taxa × "lance com erro possível"
+        weights = [(1 - err_rate) * a + err_rate * b for a, b in zip(weights, dist(err_temp), strict=True)]
+    return [Candidate(u, loss, b, w) for (u, loss, b, _), w in zip(effs, weights, strict=True)]
 
 
 def pick_probabilities(cands: list[Candidate]) -> dict[str, float]:

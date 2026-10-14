@@ -16,7 +16,7 @@ from pathlib import Path
 
 from argus.chess.openings import default_book
 from argus.chess.stockfish_client import EngineOptions, StockfishClient
-from argus.sandbox.tournament import BotSpec, run_tournament
+from argus.sandbox.tournament import BotSpec, fit_ratings, run_tournament
 from argus.storage.progress import ProgressStore
 
 
@@ -48,6 +48,8 @@ def main() -> None:
     )
     client.close()
     names = [b.name for b in bots]
+    anchor = next((n for n in names if n == "Maia 1500"), None)
+    elo = fit_ratings(res.games, anchor, 1500.0)
     h2h: dict[str, dict[str, float]] = {a: {b: 0.0 for b in names} for a in names}
     for white, black, result in res.games:
         sw = {"1-0": 1.0, "0-1": 0.0}.get(result, 0.5)
@@ -64,6 +66,10 @@ def main() -> None:
             for s in res.standings
         ],
         "head_to_head": h2h,
+        "elo_estimate": {
+            "anchor": anchor or "média = 1500",
+            "ratings": {n: round(r) for n, r in elo.items()},
+        },
     }
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "ladder.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -72,12 +78,14 @@ def main() -> None:
         "",
         f"Motor: {client.id_name} · {data['elapsed_s']:.0f} s · seed {args.seed} · personalidade {args.personality}",
         "",
-        "| Bot | Pontos | Partidas | V | E | D | % |",
-        "|---|---|---|---|---|---|---|",
+        f"Elo estimado por Bradley–Terry com âncora {anchor or 'na média = 1500'} (aproximado; poucas partidas).",
+        "",
+        "| Bot | Pontos | Partidas | V | E | D | % | Elo estimado |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for s in res.standings:
         md.append(
-            f"| {s.name} | {s.points:g} | {s.games} | {s.wins} | {s.draws} | {s.losses} | {100 * s.points / max(1, s.games):.0f}% |"
+            f"| {s.name} | {s.points:g} | {s.games} | {s.wins} | {s.draws} | {s.losses} | {100 * s.points / max(1, s.games):.0f}% | {elo.get(s.name, 0):.0f} |"
         )
     md += ["", "Matriz (pontos da linha contra a coluna):", "", "| | " + " | ".join(names) + " |"]
     md.append("|---" * (len(names) + 1) + "|")

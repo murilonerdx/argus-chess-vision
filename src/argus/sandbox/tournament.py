@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -167,3 +168,46 @@ def run_tournament(
             st.rating = store.rating(st.name)[0]
     res.standings = sorted(table.values(), key=lambda s: (-s.points, -s.wins, s.name))
     return res
+
+
+def fit_ratings(
+    games: list[tuple[str, str, str]],
+    anchor: str | None = None,
+    anchor_rating: float = 1500.0,
+    iters: int = 2000,
+) -> dict[str, float]:
+    """Ratings Elo por máxima verossimilhança (Bradley–Terry) a partir de (brancas, pretas, resultado).
+
+    Empates contam meio ponto; um prior fraco (1 empate virtual contra a média) evita infinitos
+    quando alguém vence tudo. ``anchor`` fixa a escala (ex.: "Maia 1500" = 1500).
+    """
+    names = sorted({w for w, _, _ in games} | {b for _, b, _ in games})
+    if not names:
+        return {}
+    idx = {n: i for i, n in enumerate(names)}
+    score = [0.0] * len(names)
+    pairs: dict[tuple[int, int], int] = {}
+    for w, b, r in games:
+        sw = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}.get(r)
+        if sw is None:
+            continue
+        i, j = idx[w], idx[b]
+        score[i] += sw
+        score[j] += 1 - sw
+        key = (min(i, j), max(i, j))
+        pairs[key] = pairs.get(key, 0) + 1
+    gamma = [1.0] * len(names)
+    for _ in range(iters):  # algoritmo MM de Hunter (2004) com prior de 1 empate contra "média"
+        new = []
+        for i in range(len(names)):
+            den = 2.0 / (gamma[i] + 1.0)  # prior: 1 jogo contra oponente de força 1, meio ponto
+            for (pa, pb), n in pairs.items():
+                if i in (pa, pb):
+                    o = pb if i == pa else pa
+                    den += n / (gamma[i] + gamma[o])
+            new.append((score[i] + 1.0) / den)
+        mean = sum(math.log(g) for g in new) / len(new)
+        gamma = [g / math.exp(mean) for g in new]
+    ratings = {n: 400.0 * math.log10(gamma[idx[n]]) for n in names}
+    shift = anchor_rating - ratings[anchor] if anchor in ratings else 1500.0
+    return {n: r + shift for n, r in ratings.items()}
