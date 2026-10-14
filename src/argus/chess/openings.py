@@ -112,6 +112,10 @@ class OpeningBook:
         key = _key(board)
         return key in self.by_position or key in self._edges
 
+    def lookup_epd(self, epd: str) -> tuple[Opening | None, bool]:
+        """(nome da posição, está no livro) pelo EPD já calculado — para laços que já têm a chave."""
+        return self.by_position.get(epd), epd in self.by_position or epd in self._edges
+
     def known_moves(self, board: chess.Board, max_examples: int = 3) -> list[KnownMove]:
         edges = self._edges.get(_key(board), {})
         out: list[KnownMove] = []
