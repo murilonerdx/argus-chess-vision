@@ -93,6 +93,12 @@ seleção que cruza monitores (deve ser recusada com mensagem), atalho global, D
   reconhecido de novo e o estado voltava a "observando" com o Stockfish ainda calculando
   (reproduzido 4/12; após a correção 0/12). Testes que dependiam da força do motor em 0,1 s foram
   trocados por casos inequívocos.
+* **Falha intermitente ainda sem causa identificada (2026-10-14):** depois de adicionar o
+  Planejador, a suíte completa falhou 2 vezes. A 1ª foi em `test_planner_reviews_our_move_and_builds_plan`;
+  a causa provável (a linha principal do Stockfish pode vir com 1 lance só e o teste exigia 2) foi
+  corrigida no teste. A 2ª, numa execução seguinte, **não foi identificada**: só a última linha do
+  log foi guardada. Depois disso, 40 execuções completas seguidas passaram (15 delas com 3 suítes em
+  paralelo). Se aparecer de novo, rodar `pytest -rf --tb=short` e registrar aqui.
 * Lances muito rápidos (antes de o motor terminar a posição anterior) podem sair como
   "sem análise" — por projeto, nunca se inventa avaliação.
 
