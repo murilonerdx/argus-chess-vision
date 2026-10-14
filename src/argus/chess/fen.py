@@ -90,6 +90,13 @@ def guess_orientation(image_order_labels: list[str]) -> OrientationGuess:
     return OrientationGuess(orient, conf, ", ".join(reasons))
 
 
+def rotate_placement(placement: str) -> str:
+    """Colocação vista com o tabuleiro girado 180° (orientação trocada)."""
+    board = chess.Board(None)
+    board.set_board_fen(placement)
+    return board.transform(chess.flip_vertical).transform(chess.flip_horizontal).board_fen()
+
+
 @dataclass(frozen=True)
 class FenMetadata:
     turn: chess.Color = chess.WHITE

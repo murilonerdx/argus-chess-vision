@@ -66,6 +66,7 @@ class SessionManager(QObject):
         orientation: Orientation | None = None,
         my_color: chess.Color | None = None,
         move_policy: MovePolicy | None = None,
+        my_color_is_bottom: bool = False,
         manual_choice: bool = False,
     ) -> SessionController:
         if self.running:
@@ -92,7 +93,7 @@ class SessionManager(QObject):
         self.started_at = time.time()
         self.paused = False
         try:
-            ctrl.start(capture, mode, agent_color, corners, orientation, my_color)
+            ctrl.start(capture, mode, agent_color, corners, orientation, my_color, my_color_is_bottom)
         except Exception:
             self._close_engine_async()
             self.controller = None

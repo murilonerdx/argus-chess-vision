@@ -46,6 +46,8 @@ _game_counter = itertools.count(1)
 class GameTracker:
     reconciler: LegalReconciler = field(default_factory=LegalReconciler)
     min_observation_confidence: float = 0.55
+    recover_max_depth: int = 4  # meios-lances perdidos que a busca restrita tenta reconstruir
+    recover_min_confidence: float = 0.7
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
@@ -170,6 +172,22 @@ class GameTracker:
                 if self._status != SyncStatus.LOST:
                     self._status = SyncStatus.UNCERTAIN
                 return TrackerEvent(self._status, self.position(), reconcile=res, message=res.detail)
+            if obs.confidence >= self.recover_min_confidence and not obs.is_occluded:
+                path = self.reconciler.find_path(self._board, obs.raw_piece_placement, self.recover_max_depth)
+                if path:
+                    sans = []
+                    for m in path:
+                        sans.append(self._board.san(m))
+                        self._board.push(m)
+                    self._status = SyncStatus.SYNCED
+                    return TrackerEvent(
+                        SyncStatus.SYNCED,
+                        self._snapshot(obs.frame_id, path[-1]),
+                        tuple(sans),
+                        tuple(m.uci() for m in path),
+                        res,
+                        message=f"recuperados {len(path)} meio(s)-lance(s) não vistos: {' '.join(sans)}",
+                    )
             self._status = SyncStatus.LOST
             return TrackerEvent(
                 SyncStatus.LOST,
@@ -177,3 +195,37 @@ class GameTracker:
                 reconcile=res,
                 message="A tela não corresponde a nenhuma sequência legal; ressincronize",
             )
+
+    def reanchor(self, placement: str) -> ChessPosition | None:
+        """Último recurso depois de LOST: adota a colocação da tela e DEDUZ os metadados.
+
+        Vez: as peças que chegaram às casas alteradas são de uma cor só → joga a outra cor.
+        Roque: mantém só os direitos cujas peças continuam nas casas originais. En passant: nenhum.
+        Devolve None se a vez for ambígua ou a posição for inválida (aí o usuário confirma).
+        O estado fica ``metadata_verified=False``.
+        """
+        with self._lock:
+            prev = self._board
+            if prev is None:
+                return None
+            target = chess.Board(None)
+            target.set_board_fen(placement)
+            cur, new = prev.piece_map(), target.piece_map()
+            arrived = {new[sq].color for sq in chess.SQUARES if sq in new and cur.get(sq) != new[sq]}
+            if len(arrived) != 1:
+                return None
+            mover = arrived.pop()
+            board = chess.Board(None)
+            board.set_board_fen(placement)
+            board.turn = not mover
+            board.castling_rights = prev.castling_rights
+            board.castling_rights = board.clean_castling_rights()
+            board.fullmove_number = prev.fullmove_number + (1 if mover == chess.BLACK else 0)
+            if not board.is_valid():
+                return None
+            self._board = board
+            self._verified = False
+            self._status = SyncStatus.SYNCED
+            self._game_id = next(_game_counter)
+            self._start_fen = board.fen()
+            return self._snapshot(self._last_frame, None)

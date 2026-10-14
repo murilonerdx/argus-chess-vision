@@ -5,9 +5,18 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import chess
+
 from argus.chess.coach import MoveReview
 from argus.chess.game_tracker import TrackerEvent
-from argus.domain.types import AppState, BoardObservation, CapturedFrame, ChessPosition, EngineAnalysis
+from argus.domain.types import (
+    AppState,
+    BoardObservation,
+    CapturedFrame,
+    ChessPosition,
+    EngineAnalysis,
+    Orientation,
+)
 from argus.execution.base import ExecutionResult
 
 log = logging.getLogger(__name__)
@@ -48,6 +57,7 @@ class ControllerListener:
     def on_metrics(self, metrics: MetricsSnapshot) -> None: ...
     def on_needs_metadata(self, obs: BoardObservation) -> None: ...
     def on_move_review(self, review: MoveReview) -> None: ...
+    def on_orientation(self, orientation: Orientation, my_color: chess.Color | None) -> None: ...
     def on_message(self, level: str, text: str) -> None: ...
 
 
@@ -93,6 +103,9 @@ class ListenerFanout(ControllerListener):
 
     def on_needs_metadata(self, obs: BoardObservation) -> None:
         self._call("on_needs_metadata", obs)
+
+    def on_orientation(self, orientation: Orientation, my_color: chess.Color | None) -> None:
+        self._call("on_orientation", orientation, my_color)
 
     def on_message(self, level: str, text: str) -> None:
         self._call("on_message", level, text)

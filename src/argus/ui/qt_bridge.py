@@ -29,6 +29,7 @@ class QtControllerBridge(QObject):
     needsMetadata = Signal(object)
     message = Signal(str, str)
     moveReview = Signal(object)
+    orientation = Signal(object, object)  # Orientation, cor do usuário (ou None)
 
     def __init__(self, max_preview_fps: float = 15.0) -> None:
         super().__init__()
@@ -72,5 +73,8 @@ class QtControllerBridge(QObject):
 
             def on_move_review(self, review: MoveReview) -> None:
                 bridge.moveReview.emit(review)
+
+            def on_orientation(self, orientation: object, my_color: object) -> None:
+                bridge.orientation.emit(orientation, my_color)
 
         self.listener = _L()

@@ -296,6 +296,7 @@ class MainWindow(QMainWindow):
                 f"tela {region.width}x{region.height} ({capture.name})",
                 orientation=self.monitor.orientation_lock(),
                 my_color=self.monitor.my_color(),
+                my_color_is_bottom=self.monitor.my_color_is_bottom(),
             )
         except Exception as exc:
             log.exception("Falha ao iniciar observação")

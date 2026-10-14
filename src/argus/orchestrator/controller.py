@@ -30,7 +30,7 @@ from argus.capture.base import ThreadedCapture
 from argus.capture.change_detector import GateDecision, StabilityGate
 from argus.chess.analysis import PROFILES, AnalysisProfile
 from argus.chess.coach import MoveReview, review_move
-from argus.chess.fen import START_PLACEMENT, FenMetadata
+from argus.chess.fen import START_PLACEMENT, FenMetadata, rotate_placement
 from argus.chess.game_tracker import GameTracker, SyncStatus, TrackerEvent
 from argus.chess.stockfish_client import AnalysisService, StockfishClient
 from argus.chess.strength import MovePolicy
@@ -52,6 +52,10 @@ from argus.orchestrator.state_machine import StateMachine
 from argus.vision.recognizer import BoardRecognizer
 
 log = logging.getLogger(__name__)
+
+
+def _other(orient: Orientation) -> Orientation:
+    return Orientation.BLACK_BOTTOM if orient == Orientation.WHITE_BOTTOM else Orientation.WHITE_BOTTOM
 
 
 class SessionMode(enum.StrEnum):
@@ -205,8 +209,13 @@ class SessionController:
         corners: BoardCorners | None = None,
         orientation: Orientation | None = None,
         my_color: chess.Color | None = None,
+        my_color_is_bottom: bool = False,
     ) -> None:
-        """``my_color``: cor do usuário no modo treinador (None = analisar os dois lados)."""
+        """``my_color``: cor do usuário no modo treinador (None = analisar os dois lados).
+
+        ``my_color_is_bottom``: a cor do usuário é a que está EMBAIXO na tela (padrão das plataformas).
+        Se a orientação for detectada ou mudar (ex.: partida nova com a outra cor), ``my_color`` acompanha.
+        """
         if self.running:
             raise RuntimeError("Sessão já em execução; chame stop() antes")
         if mode == SessionMode.SANDBOX_AUTOPLAY and self.executor.name != "local-sandbox":
@@ -214,6 +223,11 @@ class SessionController:
         self.mode = mode
         self.agent_color = agent_color
         self.my_color = my_color
+        self.my_color_is_bottom = my_color_is_bottom
+        if my_color_is_bottom and orientation is not None:
+            self.my_color = chess.WHITE if orientation == Orientation.WHITE_BOTTOM else chess.BLACK
+        self._orient_votes: list[Orientation] = []
+        self._lost_seen: tuple[str, int] = ("", 0)
         self._reset_reviews()
         self.capture = capture
         self.corners = corners
@@ -486,16 +500,95 @@ class SessionController:
         return False
 
     def _maybe_lock_orientation(self, obs: BoardObservation) -> None:
-        if self.orientation is None and obs.orientation_confidence >= self.config.orientation_lock_confidence:
-            self.orientation = obs.orientation
-            self.events.on_message(
-                "info",
-                f"Orientação travada: {'Brancas' if obs.orientation == Orientation.WHITE_BOTTOM else 'Pretas'} "
-                f"embaixo (confiança {obs.orientation_confidence:.2f}); corrija se necessário",
+        """Trava a orientação automática. Na posição inicial (lida direta ou girada) é imediato;
+        no meio da partida exige a mesma estimativa confiante em 3 observações seguidas, para uma
+        leitura isolada (peças que mudam de lado no final) não travar errado."""
+        if self.orientation is not None:
+            return
+        start_seen = obs.raw_piece_placement == START_PLACEMENT or (
+            obs.reliable and rotate_placement(obs.raw_piece_placement) == START_PLACEMENT
+        )
+        if start_seen:
+            orient = obs.orientation
+            if obs.raw_piece_placement != START_PLACEMENT:
+                orient = _other(obs.orientation)
+            self._set_orientation(orient, "posição inicial")
+            return
+        if obs.orientation_confidence < self.config.orientation_lock_confidence:
+            self._orient_votes.clear()
+            return
+        self._orient_votes.append(obs.orientation)
+        self._orient_votes = self._orient_votes[-3:]
+        if len(self._orient_votes) == 3 and len(set(self._orient_votes)) == 1:
+            self._set_orientation(
+                obs.orientation, f"peças e peões (confiança {obs.orientation_confidence:.2f})"
             )
+
+    def _set_orientation(self, orient: Orientation, reason: str, new_game: bool = True) -> None:
+        """Define a orientação; com ``my_color_is_bottom`` a cor do usuário acompanha (partida nova)."""
+        self.orientation = orient
+        self._orient_votes.clear()
+        bottom = chess.WHITE if orient == Orientation.WHITE_BOTTOM else chess.BLACK
+        if self.my_color_is_bottom and new_game:
+            self.my_color = bottom
+        who = "Brancas" if bottom == chess.WHITE else "Pretas"
+        mine = ""
+        if self.my_color is not None:
+            mine = f"; você joga de {'Brancas' if self.my_color == chess.WHITE else 'Pretas'}"
+        self.events.on_message("info", f"Orientação: {who} embaixo ({reason}){mine}")
+        self.events.on_orientation(orient, self.my_color)
+        self.gate.force_recognition()  # relê o mesmo quadro já na orientação certa
+
+    def _check_flip(self, obs: BoardObservation) -> bool:
+        """Tabuleiro girado na tela? (partida nova com a outra cor ou "virar tabuleiro" no site).
+
+        Lê a observação girada 180°: se for a posição inicial → partida nova invertida (a cor do
+        usuário acompanha); se for a posição que já acompanhamos → só a vista girou (mesma partida).
+        """
+        if self.orientation is None or not obs.reliable:
+            return False
+        rotated = rotate_placement(obs.raw_piece_placement)
+        if rotated == obs.raw_piece_placement:
+            return False
+        board = self.tracker.board
+        if rotated == START_PLACEMENT and obs.raw_piece_placement != START_PLACEMENT:
+            self._set_orientation(
+                _other(self.orientation), "tabuleiro invertido: partida nova", new_game=True
+            )
+            return True
+        if board is not None and rotated == board.board_fen():
+            self._set_orientation(_other(self.orientation), "o tabuleiro foi girado na tela", new_game=False)
+            return True
+        return False
+
+    def _try_reanchor(self, obs: BoardObservation, t_stable: float) -> bool:
+        """Depois de LOST: a mesma colocação confiável por 3 leituras → adota a tela (metadados deduzidos)."""
+        placement, count = self._lost_seen
+        count = count + 1 if placement == obs.raw_piece_placement else 1
+        self._lost_seen = (obs.raw_piece_placement, count)
+        if count < 3 or not obs.reliable:
+            self.gate.force_recognition()  # a tela parada não gera nova leitura sozinha
+            return False
+        pos = self.tracker.reanchor(obs.raw_piece_placement)
+        if pos is None:
+            if self._metadata_requested_for != obs.raw_piece_placement:
+                self._metadata_requested_for = obs.raw_piece_placement
+                self.events.on_needs_metadata(obs)
+            return False
+        self._lost_seen = ("", 0)
+        self.incidents["reanchor"] += 1
+        turn = "Brancas" if " w " in pos.fen else "Pretas"
+        self.events.on_message(
+            "warning",
+            f"Reancorado na posição da tela (vez das {turn}, deduzida); confira o lado da vez se precisar",
+        )
+        self._on_new_position(pos, t_stable)
+        return True
 
     def _sync(self, obs: BoardObservation, t_stable: float) -> None:
         self.sm.try_to(AppState.SYNCING, "reconciliando")
+        if self._check_flip(obs):
+            return
         if self.tracker.status == SyncStatus.UNSYNCED:
             if obs.raw_piece_placement == START_PLACEMENT and obs.reliable and self.orientation is not None:
                 pos = self.tracker.reset_to_start()
@@ -531,9 +624,16 @@ class SessionController:
             self.incidents["desync"] += 1
             self._arm_executor(False)
             self._pending = None
+            if self.mode == SessionMode.OBSERVE and self._try_reanchor(obs, t_stable):
+                return
             self.sm.try_to(AppState.ERROR, ev.message)
-            self.events.on_message("error", ev.message)
+            if self._lost_seen[1] <= 1:
+                self.events.on_message("error", ev.message)
             return
+        self._lost_seen = ("", 0)
+        if ev.message and ev.new_moves_uci:
+            self.incidents["recovered_moves"] += 1
+            self.events.on_message("info", ev.message[0].upper() + ev.message[1:])
         if ev.status == SyncStatus.UNCERTAIN:
             self.incidents["uncertain"] += 1
             self.gate.force_recognition()

@@ -38,6 +38,33 @@ class ReconcileResult:
     detail: str = ""
 
 
+def _dfs_path(
+    work: chess.Board,
+    target: dict[int, chess.Piece],
+    remaining: int,
+    path: list[chess.Move],
+    budget: list[int],
+) -> bool:
+    """Busca em profundidade limitada usada por ``LegalReconciler.find_path``."""
+    cur = work.piece_map()
+    diff = {sq for sq in chess.SQUARES if cur.get(sq) != target.get(sq)}
+    if not diff:
+        return True
+    if remaining == 0 or len(diff) > 4 * remaining or budget[0] <= 0:
+        return False
+    for mv in list(work.legal_moves):
+        if mv.from_square not in diff and mv.to_square not in diff:
+            continue
+        budget[0] -= 1
+        work.push(mv)
+        path.append(mv)
+        if _dfs_path(work, target, remaining - 1, path, budget):
+            return True
+        path.pop()
+        work.pop()
+    return False
+
+
 def board_label_indices(board: chess.Board) -> np.ndarray:
     """[64] índices de classe na ordem a1..h8."""
     out = np.zeros(64, dtype=np.int64)
@@ -99,6 +126,30 @@ class LegalReconciler:
         all_costs = np.concatenate([costs, costs2])
         r2 = self._decide(all_seqs, all_costs)
         return r2 if r2.kind != ReconcileKind.NO_MATCH else result
+
+    @staticmethod
+    def find_path(
+        board: chess.Board, target_placement: str, max_depth: int = 4, max_nodes: int = 60_000
+    ) -> tuple[chess.Move, ...] | None:
+        """Sequência legal (até ``max_depth`` meios-lances) que leva ``board`` à colocação exata.
+
+        Usada para recuperar lances perdidos (blitz, pré-lances, janela coberta). Só considera
+        lances que saem de ou chegam a casas que diferem do alvo — um lance que mexe numa casa
+        "igual" teria de ser desfeito depois — e poda quando faltam lances para tantas diferenças.
+        Devolve a sequência mais curta encontrada ou None.
+        """
+        target = chess.Board(None)
+        target.set_board_fen(target_placement)
+        target_map = target.piece_map()
+        budget = [max_nodes]
+        for depth in range(1, max_depth + 1):
+            work = board.copy()
+            path: list[chess.Move] = []
+            if _dfs_path(work, target_map, depth, path, budget):
+                return tuple(path)
+            if budget[0] <= 0:
+                return None
+        return None
 
     def _decide(self, seqs: list[tuple[chess.Move, ...]], costs: np.ndarray) -> ReconcileResult:
         cfg = self.config

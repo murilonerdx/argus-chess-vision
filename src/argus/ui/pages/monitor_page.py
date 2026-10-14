@@ -56,6 +56,8 @@ from argus.ui.session_manager import SessionManager
 from argus.ui.sounds import play as play_sound
 from argus.ui.sounds import sound_for
 
+AUTO_COLOR = 3  # índice de "Automático (a cor de baixo)" no combo "Eu jogo de"
+
 SYNC_LABELS = {
     SyncStatus.UNSYNCED: "não sincronizado (informe metadados)",
     SyncStatus.SYNCED: "sincronizado",
@@ -104,8 +106,14 @@ class MonitorPage(QWidget):
         coach_row = QHBoxLayout()
         coach_row.addWidget(QLabel("Eu jogo de:"))
         self.my_color_cb = QComboBox()
-        self.my_color_cb.addItems(["Brancas", "Pretas", "Analisar os dois lados"])
-        self.my_color_cb.setToolTip("Sua cor: o treinador indica o SEU lance e avalia cada jogada")
+        self.my_color_cb.addItems(
+            ["Brancas", "Pretas", "Analisar os dois lados", "Automático (a cor de baixo)"]
+        )
+        self.my_color_cb.setCurrentIndex(AUTO_COLOR)
+        self.my_color_cb.setToolTip(
+            "Sua cor: o treinador indica o SEU lance e avalia cada jogada. 'Automático' usa a cor que está "
+            "embaixo na tela e acompanha quando o tabuleiro inverte numa partida nova."
+        )
         self.my_color_cb.currentIndexChanged.connect(self._color_changed)
         coach_row.addWidget(self.my_color_cb)
         self.my_bottom_cb = QCheckBox("Minha cor está embaixo na tela")
@@ -115,6 +123,9 @@ class MonitorPage(QWidget):
         )
         self.my_bottom_cb.toggled.connect(lambda _on: self._color_changed())
         coach_row.addWidget(self.my_bottom_cb)
+        self.side_lbl = QLabel("")
+        self.side_lbl.setToolTip("Lado do usuário detectado pela orientação do tabuleiro na tela")
+        coach_row.addWidget(self.side_lbl)
         coach_row.addSpacing(16)
         coach_row.addWidget(QLabel("Opções de lance:"))
         self.n_options = QSpinBox()
@@ -289,24 +300,55 @@ class MonitorPage(QWidget):
         b.metrics.connect(self._on_metrics)
         b.message.connect(self._on_message)
         b.moveReview.connect(self._on_review)
+        b.orientation.connect(self._on_orientation)
         sessions.runningChanged.connect(self.controls.set_running)
         sessions.planChanged.connect(lambda _p: self._refresh_plan())
 
     # -------------------------------------------------------------- treinador
     def my_color(self) -> chess.Color | None:
-        return [chess.WHITE, chess.BLACK, None][self.my_color_cb.currentIndex()]
+        idx = self.my_color_cb.currentIndex()
+        if idx == AUTO_COLOR:
+            ctrl = self.sessions.controller
+            return ctrl.my_color if ctrl is not None and self.sessions.running else None
+        return [chess.WHITE, chess.BLACK, None][idx]
+
+    def my_color_is_bottom(self) -> bool:
+        """A cor do usuário é a de baixo (automático, ou cor escolhida com "minha cor está embaixo")."""
+        idx = self.my_color_cb.currentIndex()
+        return idx == AUTO_COLOR or (idx in (0, 1) and self.my_bottom_cb.isChecked())
 
     def orientation_lock(self) -> Orientation | None:
+        if self.my_color_cb.currentIndex() not in (0, 1) or not self.my_bottom_cb.isChecked():
+            return None  # automático: detecta pela tela (e acompanha inversões)
         color = self.my_color()
-        if color is None or not self.my_bottom_cb.isChecked():
-            return None
         return Orientation.WHITE_BOTTOM if color == chess.WHITE else Orientation.BLACK_BOTTOM
 
+    def _on_orientation(self, orientation: Orientation, my_color: chess.Color | None) -> None:
+        """O controlador detectou/alterou a orientação (ex.: partida nova com a outra cor)."""
+        self.board.orientation = orientation
+        idx = self.my_color_cb.currentIndex()
+        if my_color is not None and idx in (0, 1) and self.my_bottom_cb.isChecked():
+            self.my_color_cb.blockSignals(True)
+            self.my_color_cb.setCurrentIndex(0 if my_color == chess.WHITE else 1)
+            self.my_color_cb.blockSignals(False)
+        who = "—" if my_color is None else ("Brancas" if my_color == chess.WHITE else "Pretas")
+        bottom = "Brancas" if orientation == Orientation.WHITE_BOTTOM else "Pretas"
+        self.side_lbl.setText(f"Você: <b>{who}</b> · embaixo: {bottom}")
+        self._refresh_coach()
+
     def _color_changed(self, *_: object) -> None:
-        self.my_bottom_cb.setEnabled(self.my_color() is not None)
+        idx = self.my_color_cb.currentIndex()
+        self.my_bottom_cb.setEnabled(idx in (0, 1))
         ctrl = self.sessions.controller
         if ctrl is not None and self.sessions.running:
-            ctrl.my_color = self.my_color()
+            ctrl.my_color_is_bottom = self.my_color_is_bottom()
+            if idx == AUTO_COLOR:
+                if ctrl.orientation is not None:
+                    ctrl.my_color = (
+                        chess.WHITE if ctrl.orientation == Orientation.WHITE_BOTTOM else chess.BLACK
+                    )
+            else:
+                ctrl.my_color = self.my_color()
             lock = self.orientation_lock()
             if lock is not None and lock != ctrl.orientation:
                 ctrl.update_calibration(orientation=lock)
