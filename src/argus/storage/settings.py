@@ -42,7 +42,7 @@ class Settings:
     stockfish_path: str = ""
     engine_threads: int = 2
     engine_hash_mb: int = 64
-    multipv: int = 3
+    multipv: int = 5  # linhas candidatas (1–8)
     onnx_threads: int = 2
     emergency_hotkey_enabled: bool = False
     emergency_hotkey: str = "Ctrl+Alt+F12"
@@ -55,6 +55,7 @@ class Settings:
     sandbox_agent_level: str = "super"  # argus.chess.strength.LEVELS
     sandbox_opponent_level: str = "convencional"  # LEVELS ou "skill" (Skill Level nativo)
     sandbox_learning: bool = True
+    sandbox_agent_style: str = "equilibrado"  # argus.chess.strength.PlayStyle
     last_region: RegionProfile | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

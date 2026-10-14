@@ -13,6 +13,7 @@ reflexão nem qualquer ajuste voltado a sistemas de detecção de plataformas �
 
 from __future__ import annotations
 
+import enum
 import math
 import random
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from typing import Protocol
 import chess
 
 from argus.chess.coach import MATE_CP
+from argus.chess.move_tags import AGGRESSIVE_TAGS, POSITIONAL_TAGS, move_tags
 from argus.domain.types import EngineAnalysis, EngineLine
 
 
@@ -133,14 +135,36 @@ def learned_bonus(stats: tuple[int, int, int] | None, max_bonus_cp: float) -> fl
     return max_bonus_cp * (2.0 * score - 1.0) * confidence
 
 
-def choose_move(
+class PlayStyle(enum.StrEnum):
+    BALANCED = "equilibrado"
+    AGGRESSIVE = "agressivo"  # favorece xeques, capturas, sacrifícios, ataque ao rei
+    POSITIONAL = "posicional"  # favorece lances tranquilos, desenvolvimento, roque, peões
+
+
+STYLE_LABELS = {
+    PlayStyle.BALANCED: "Equilibrado",
+    PlayStyle.AGGRESSIVE: "Agressivo",
+    PlayStyle.POSITIONAL: "Posicional",
+}
+STYLE_BONUS_CP = 30.0
+
+
+def _style_bonus(board: chess.Board, uci: str, style: PlayStyle) -> float:
+    if style == PlayStyle.BALANCED:
+        return 0.0
+    tags = set(move_tags(board, chess.Move.from_uci(uci)))
+    wanted = AGGRESSIVE_TAGS if style == PlayStyle.AGGRESSIVE else POSITIONAL_TAGS
+    return STYLE_BONUS_CP if tags & wanted else 0.0
+
+
+def weigh_candidates(
     board: chess.Board,
     analysis: EngineAnalysis,
     strength: StrengthLevel,
-    rng: random.Random,
     book: MoveBook | None = None,
-) -> MoveChoice | None:
-    """Escolhe o lance do nível a partir das linhas MultiPV (None se não houver linha legal)."""
+    style: PlayStyle = PlayStyle.BALANCED,
+) -> list[Candidate]:
+    """Candidatos aceitos pelo nível com o peso de sorteio de cada um (vazio se não houver linha)."""
     color = board.turn
     scored: list[tuple[str, int]] = []
     for line in analysis.lines:
@@ -153,19 +177,42 @@ def choose_move(
         if v is not None:
             scored.append((uci, v))
     if not scored:
-        return None
+        return []
     best = max(v for _, v in scored)
     pool = [(u, best - v) for u, v in scored if best - v <= strength.max_loss_cp]
     stats = book.move_stats(board) if book is not None and strength.learning_bonus_cp > 0 else {}
     cands: list[Candidate] = []
     for uci, loss in pool:
         bonus = learned_bonus(stats.get(uci), strength.learning_bonus_cp)
-        eff = max(0.0, loss - bonus)
         if strength.temperature_cp <= 0:
             w = 1.0 if loss == 0 else 0.0
         else:
+            eff = max(0.0, loss - bonus - _style_bonus(board, uci, style))
             w = math.exp(-eff / strength.temperature_cp)
         cands.append(Candidate(uci, loss, bonus, w))
+    return cands
+
+
+def pick_probabilities(cands: list[Candidate]) -> dict[str, float]:
+    """Chance de cada candidato ser sorteado pelo nível."""
+    total = sum(c.weight for c in cands)
+    if total <= 0:
+        return {}
+    return {c.move_uci: c.weight / total for c in cands}
+
+
+def choose_move(
+    board: chess.Board,
+    analysis: EngineAnalysis,
+    strength: StrengthLevel,
+    rng: random.Random,
+    book: MoveBook | None = None,
+    style: PlayStyle = PlayStyle.BALANCED,
+) -> MoveChoice | None:
+    """Escolhe o lance do nível a partir das linhas MultiPV (None se não houver linha legal)."""
+    cands = weigh_candidates(board, analysis, strength, book, style)
+    if not cands:
+        return None
     total = sum(c.weight for c in cands)
     if total <= 0:
         pick = min(cands, key=lambda c: c.loss_cp)
@@ -190,14 +237,19 @@ class MovePolicy:
     """Política de lance de um jogador do laboratório (nível + sorteio + livro aprendido)."""
 
     def __init__(
-        self, strength: StrengthLevel, book: MoveBook | None = None, seed: int | None = None
+        self,
+        strength: StrengthLevel,
+        book: MoveBook | None = None,
+        seed: int | None = None,
+        style: PlayStyle = PlayStyle.BALANCED,
     ) -> None:
         self.strength = strength
         self.book = book
+        self.style = style
         self.rng = random.Random(seed)
         self.last_choice: MoveChoice | None = None
 
     def choose(self, board: chess.Board, analysis: EngineAnalysis) -> MoveChoice | None:
-        choice = choose_move(board, analysis, self.strength, self.rng, self.book)
+        choice = choose_move(board, analysis, self.strength, self.rng, self.book, self.style)
         self.last_choice = choice
         return choice

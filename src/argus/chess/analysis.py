@@ -37,6 +37,11 @@ def info_to_line(board: chess.Board, info: chess.engine.InfoDict, multipv: int) 
         white = score.white()
         mate = white.mate()
         cp = None if mate is not None else white.score()
+    wdl: tuple[int, int, int] | None = None
+    pov_wdl = info.get("wdl")
+    if pov_wdl is not None:
+        w = pov_wdl.white()
+        wdl = (int(w.wins), int(w.draws), int(w.losses))
     san: list[str] = []
     b = board.copy(stack=False)
     for mv in pv:
@@ -51,6 +56,7 @@ def info_to_line(board: chess.Board, info: chess.engine.InfoDict, multipv: int) 
         score_cp=cp,
         mate=mate,
         depth=int(info.get("depth", 0) or 0),
+        wdl=wdl,
     )
 
 

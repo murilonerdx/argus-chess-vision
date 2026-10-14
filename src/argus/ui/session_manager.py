@@ -59,6 +59,7 @@ class SessionManager(QObject):
         orientation: Orientation | None = None,
         my_color: chess.Color | None = None,
         move_policy: MovePolicy | None = None,
+        manual_choice: bool = False,
     ) -> SessionController:
         if self.running:
             self.stop()
@@ -74,6 +75,7 @@ class SessionManager(QObject):
             profile=self.services.profile(),
             record_dir=record_dir,
             move_policy=move_policy if mode == SessionMode.SANDBOX_AUTOPLAY else None,
+            manual_choice=manual_choice and mode == SessionMode.SANDBOX_AUTOPLAY,
         )
         self.engine = self.services.make_engine()
         ctrl = SessionController(self.services.recognizer, self.engine, executor, cfg)

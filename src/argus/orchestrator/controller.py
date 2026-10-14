@@ -73,6 +73,8 @@ class ControllerConfig:
     # Nível de força do agente no LABORATÓRIO (None = sempre a melhor linha). Só é usado no
     # modo SANDBOX_AUTOPLAY; a observação/treinador sempre mostra a melhor linha.
     move_policy: MovePolicy | None = None
+    # Laboratório, modo "Você escolhe": o agente espera ``choose_move`` com um dos candidatos.
+    manual_choice: bool = False
 
 
 @dataclass
@@ -134,6 +136,7 @@ class SessionController:
         self._review_pending: set[int] = set()
         self._pid_by_ply: dict[int, str] = {}
         self._latest_by_pid: dict[str, EngineAnalysis] = {}
+        self._awaiting: tuple[EngineAnalysis, ChessPosition] | None = None
 
     # ================================================================ API pública
     def add_listener(self, listener: ControllerListener) -> None:
@@ -167,6 +170,15 @@ class SessionController:
 
     def reset_to_start_position(self) -> None:
         self._commands.put(("initial", (START_PLACEMENT, None)))
+
+    def choose_move(self, move_uci: str) -> None:
+        """Modo "Você escolhe" do laboratório: lance escolhido pelo usuário para o agente executar."""
+        self._commands.put(("choose", move_uci))
+
+    @property
+    def awaiting_choice_position_id(self) -> str | None:
+        aw = self._awaiting
+        return aw[1].position_id if aw is not None else None
 
     def set_profile(self, profile: AnalysisProfile) -> None:
         self.config.profile = profile
@@ -210,6 +222,7 @@ class SessionController:
         self.gate.corners = corners
         self.tracker = GameTracker()
         self._pending = None
+        self._awaiting = None
         self._analysed_ids.clear()
         self._metadata_requested_for = None
         self._stop_evt.clear()
@@ -242,6 +255,7 @@ class SessionController:
         if self._analysis_service is not None:
             self._analysis_service.set_paused(True)
         self._pending = None
+        self._awaiting = None
         self.sm.try_to(AppState.PAUSED, "pausa do usuário")
 
     def resume(self) -> None:
@@ -259,6 +273,7 @@ class SessionController:
     def stop(self, timeout: float = 1.5) -> None:
         """Interrupção imediata e idempotente."""
         self._stop_evt.set()
+        self._awaiting = None
         self._arm_executor(False)
         try:
             self.executor.cancel()
@@ -365,6 +380,21 @@ class SessionController:
             self.analysis_history.clear()
             self._reset_reviews()
             self._on_new_position(pos, None)
+        elif name == "choose":
+            aw = self._awaiting
+            current = self.tracker.position()
+            if (
+                aw is None
+                or current is None
+                or aw[1].position_id != current.position_id
+                or self._paused.is_set()
+            ):
+                self.events.on_message(
+                    "warning", "Escolha ignorada: o agente não está aguardando nesta posição"
+                )
+                return
+            self._awaiting = None
+            self._execute(aw[0], current, chess.Move.from_uci(str(payload)))
         elif name == "engine_result":
             assert isinstance(payload, EngineAnalysis)
             self._handle_final_analysis(payload)
@@ -534,6 +564,7 @@ class SessionController:
 
     # ============================================================ motor
     def _on_new_position(self, pos: ChessPosition, t_stable: float | None) -> None:
+        self._awaiting = None
         self.events.on_position(pos)
         board = self.tracker.board
         if board is None:
@@ -641,14 +672,23 @@ class SessionController:
         else:
             guard.disarm()
 
-    def _execute(self, analysis: EngineAnalysis, current: ChessPosition) -> None:
+    def _execute(
+        self, analysis: EngineAnalysis, current: ChessPosition, chosen: chess.Move | None = None
+    ) -> None:
         if self._pending is not None:
             return
         obs = self._last_obs
         move = chess.Move.from_uci(analysis.best_move_uci or "0000")
         policy = self.config.move_policy
         board = self.tracker.board
-        if policy is not None and board is not None:
+        if chosen is not None:
+            move = chosen
+            self.events.on_message("info", f"Agente executa a sua escolha: {chosen.uci()}")
+        elif self.config.manual_choice:
+            self._awaiting = (analysis, current)
+            self.events.on_message("info", "Sua vez de escolher: clique em 'Jogar' num dos lances candidatos")
+            return
+        elif policy is not None and board is not None:
             choice = policy.choose(board, analysis)
             if choice is not None:
                 move = choice.move

@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveQuality, MoveReview, coach_advice
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
 from argus.domain.types import (
@@ -34,6 +36,7 @@ from argus.domain.types import (
 )
 from argus.execution.base import ExecutionResult
 from argus.orchestrator.event_bus import MetricsSnapshot
+from argus.ui.components.candidates_panel import CandidatesPanel
 from argus.ui.components.chess_board_widget import ChessBoardWidget
 from argus.ui.components.common import (
     EngineScore,
@@ -104,11 +107,21 @@ class MonitorPage(QWidget):
         )
         self.my_bottom_cb.toggled.connect(lambda _on: self._color_changed())
         coach_row.addWidget(self.my_bottom_cb)
+        coach_row.addSpacing(16)
+        coach_row.addWidget(QLabel("Opções de lance:"))
+        self.n_options = QSpinBox()
+        self.n_options.setRange(1, 8)
+        self.n_options.setValue(max(1, min(8, sessions.services.settings.multipv)))
+        self.n_options.setToolTip("Quantas linhas o Stockfish calcula (MultiPV) para listar como candidatas")
+        self.n_options.valueChanged.connect(self._n_options_changed)
+        coach_row.addWidget(self.n_options)
         coach_row.addStretch(1)
         root.addLayout(coach_row)
         self.coach = QFrame()
         self.coach.setObjectName("Card")
-        cl0 = QVBoxLayout(self.coach)
+        coach_lay = QHBoxLayout(self.coach)
+        cl0 = QVBoxLayout()
+        coach_lay.addLayout(cl0, 5)
         self.coach_head = QLabel(
             "Escolha sua cor, selecione a região do tabuleiro e clique em Iniciar análise"
         )
@@ -129,6 +142,11 @@ class MonitorPage(QWidget):
         note.setObjectName("Muted")
         note.setWordWrap(True)
         cl0.addWidget(note)
+        cl0.addStretch(1)
+        self.candidates = CandidatesPanel("Suas opções de lance")
+        self.candidates.setMaximumHeight(330)
+        self.candidates.selected.connect(self._candidate_selected)
+        coach_lay.addWidget(self.candidates, 6)
         root.addWidget(self.coach)
         self._last_analysis: EngineAnalysis | None = None
 
@@ -242,6 +260,16 @@ class MonitorPage(QWidget):
                 ctrl.update_calibration(orientation=lock)
         self._refresh_coach()
 
+    def _n_options_changed(self, n: int) -> None:
+        services = self.sessions.services
+        services.settings.multipv = n
+        ctrl = self.sessions.controller
+        if ctrl is not None and self.sessions.running:
+            ctrl.set_profile(services.profile())  # vale a partir da próxima posição
+
+    def _candidate_selected(self, _uci: str) -> None:
+        self._refresh_coach()
+
     def _refresh_coach(self) -> None:
         if self._position is None:
             return
@@ -250,12 +278,32 @@ class MonitorPage(QWidget):
         if analysis is not None and analysis.position_id != self._position.position_id:
             analysis = None
         adv = coach_advice(board, analysis, self.my_color())
-        self.coach_head.setText(adv.headline)
         extra = f"Avaliação ({'você' if self.my_color() is not None else 'lado a jogar'}): {adv.eval_text}"
-        self.coach_detail.setText(f"{adv.detail}\n{extra}" if adv.detail else extra)
+        arrow = adv.arrow_uci
+        mine = self.my_color() is None or board.turn == self.my_color()
+        if analysis is not None and not board.is_game_over():
+            cands = build_candidates(board, analysis)
+            title = "Suas opções de lance" if mine else "Respostas possíveis do adversário"
+            self.candidates.set_candidates(cands, style_options(cands), title)
+        else:
+            self.candidates.clear("Aguardando a análise do Stockfish…" if not board.is_game_over() else "")
+        chosen = self.candidates.chosen_candidate()
+        head = adv.headline
+        detail = adv.detail
+        if chosen is not None and chosen.rank != 1:
+            arrow = chosen.move_uci
+            if mine and self.my_color() is not None:
+                head = f"SUA VEZ — opção escolhida: {chosen.san}"
+            detail = (
+                f"{chosen.san}: {chosen.quality.value} ({chosen.eval_text()}, {chosen.expected * 100:.0f}% "
+                f"esperado; {chosen.wdl_text()})\nPlano: {chosen.plan_text()}\n"
+                f"Melhor do motor: {self.candidates.candidates[0].san}"
+            )
+        self.coach_head.setText(head)
+        self.coach_detail.setText(f"{detail}\n{extra}" if detail else extra)
         color = "#2bd4c4" if adv.my_turn else "#2a333e"
         self.coach.setStyleSheet(f"QFrame#Card {{ border: 2px solid {color}; border-radius: 10px; }}")
-        self.board.set_arrow(chess.Move.from_uci(adv.arrow_uci) if adv.arrow_uci else None)
+        self.board.set_arrow(chess.Move.from_uci(arrow) if arrow else None)
 
     def _on_review(self, r: MoveReview) -> None:
         colors = {

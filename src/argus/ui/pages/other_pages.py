@@ -171,7 +171,7 @@ class EnginePage(QWidget):
         self.profile.setCurrentText(s.analysis_profile)
         f.addRow("Perfil", self.profile)
         self.multipv = QSpinBox()
-        self.multipv.setRange(1, 5)
+        self.multipv.setRange(1, 8)
         self.multipv.setValue(s.multipv)
         f.addRow("MultiPV", self.multipv)
         self.profiles_lbl = QLabel(

@@ -120,3 +120,40 @@ def test_region_overlay_selection_stays_clickable(qgui):
     assert inside.alpha() >= 1  # clicável
     assert inside.alpha() <= 3  # e visualmente transparente
     o.close()
+
+
+def test_monitor_lists_candidates_and_follows_choice(qgui):
+    """Monitor: candidatos com V/E/D e opções por estilo; clicar numa opção troca a seta e o plano."""
+    from argus.bootstrap import Services
+    from argus.chess.candidates import Option
+    from argus.domain.types import ChessPosition, EngineAnalysis, EngineLine
+    from argus.ui.main_window import MainWindow
+
+    win = MainWindow(Services())
+    win.show()
+    mon = win.monitor
+    mon.my_color_cb.setCurrentIndex(0)  # Brancas
+    fen = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 3"
+    board = chess.Board(fen)
+    lines = []
+    for i, (uci, cp, wdl) in enumerate(
+        [("d2d4", 40, (200, 700, 100)), ("c2c3", 35, (150, 820, 30)), ("c4f7", -30, (150, 400, 450))]
+    ):
+        lines.append(EngineLine(i + 1, (uci,), (board.san(chess.Move.from_uci(uci)),), cp, None, 14, wdl))
+    mon._on_position(ChessPosition("pos1", fen, True, 1))
+    mon._on_analysis(EngineAnalysis("pos1", fen, tuple(lines), 14, 1, 1, 1.0, "d2d4", True))
+    panel = mon.candidates
+    assert [c.san for c in panel.candidates] == ["d4", "c3", "Bxf7+"]
+    assert panel.list.count() == 3
+    assert "SUA VEZ" in mon.coach_head.text() and "d4" in mon.coach_head.text()
+    assert mon.board.arrow == (chess.D2, chess.D4)
+    panel.option_buttons[Option.AGGRESSIVE].click()
+    assert panel.chosen == "c4f7"
+    assert mon.board.arrow == (chess.C4, chess.F7)
+    assert "Bxf7+" in mon.coach_head.text() and "sacrifício" not in mon.coach_head.text()
+    assert "V 15%" in mon.coach_detail.text()
+    # Nova posição: escolha e lista são descartadas até chegar a análise dela
+    board.push_san("d4")
+    mon._on_position(ChessPosition("pos2", board.fen(), True, 2, "d2d4"))
+    assert panel.candidates == () and panel.chosen is None
+    win.close()

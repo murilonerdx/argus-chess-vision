@@ -34,6 +34,19 @@ def test_multipv_legal_and_white_perspective(sf):
     assert bm.lines[0].mate is not None and bm.lines[0].mate < 0  # perspectiva das Brancas
 
 
+def test_wdl_and_candidates_from_real_engine(sf):
+    from argus.chess.candidates import build_candidates, style_options
+
+    b = chess.Board("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4")
+    a = sf.analyse(b, "w", AnalysisProfile("t", 0.2, 5))
+    assert all(line.wdl is not None and sum(line.wdl) == 1000 for line in a.lines)
+    cands = build_candidates(b, a)
+    assert cands[0].san == "Qxf7#" and cands[0].wdl == (1.0, 0.0, 0.0)
+    assert len({c.move_uci for c in cands}) == len(cands) >= 3
+    assert all(chess.Move.from_uci(c.move_uci) in b.legal_moves for c in cands)
+    assert style_options(cands)
+
+
 def test_game_over_returns_without_move(sf):
     b = chess.Board("7k/5QQ1/8/8/8/8/8/6K1 b - - 0 1")
     a = sf.analyse(b, "x", PROFILES["instantaneo"])

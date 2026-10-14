@@ -38,8 +38,9 @@ from PySide6.QtWidgets import (
 from argus.capture.factory import start_with_fallback
 from argus.capture.monitors import list_monitors
 from argus.capture.replay_provider import CallableCapture
-from argus.chess.strength import LEVELS, MovePolicy, level
-from argus.domain.types import Orientation, Region
+from argus.chess.candidates import build_candidates, style_options
+from argus.chess.strength import LEVELS, STYLE_LABELS, MovePolicy, PlayStyle, level
+from argus.domain.types import EngineAnalysis, Orientation, Region
 from argus.execution.coordinate_transform import build_mapping
 from argus.execution.local_sandbox import LocalSandboxExecutor
 from argus.orchestrator.controller import SessionMode
@@ -47,6 +48,7 @@ from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.opponent import StockfishOpponent
 from argus.sandbox.render import THEMES, render_board_rgb
 from argus.storage.learning import LearningStore, agent_acpl
+from argus.ui.components.candidates_panel import CandidatesPanel
 from argus.ui.components.chess_board_widget import ChessBoardWidget
 from argus.ui.components.common import StartStopControl, StatusChip
 from argus.ui.sandbox_target import QtSandboxTarget
@@ -55,12 +57,15 @@ from argus.ui.session_manager import SessionManager
 log = logging.getLogger(__name__)
 CAPTURE_MARGIN = 16
 SKILL_KEY = "skill"  # adversário com o Skill Level nativo do Stockfish
+MANUAL_KEY = "manual"  # agente executa o lance que você escolher entre os candidatos
 
 
 def _level_label(key: str) -> str:
     if key in LEVELS:
         return LEVELS[key].label
-    return {SKILL_KEY: "Stockfish (Skill Level)", "humano": "Humano"}.get(key, key)
+    return {SKILL_KEY: "Stockfish (Skill Level)", "humano": "Humano", MANUAL_KEY: "Você escolhe"}.get(
+        key, key
+    )
 
 
 class SandboxPage(QWidget):
@@ -152,10 +157,22 @@ class SandboxPage(QWidget):
         self.agent_level = QComboBox()
         for key, lv in LEVELS.items():
             self.agent_level.addItem(lv.label, key)
+        self.agent_level.addItem("Você escolhe (lista de candidatos)", MANUAL_KEY)
         idx = self.agent_level.findData(self.settings.sandbox_agent_level)
         self.agent_level.setCurrentIndex(max(0, idx))
         self.agent_level.currentIndexChanged.connect(self._levels_changed)
         af.addRow("Nível do agente", self.agent_level)
+        self.agent_style = QComboBox()
+        for st, label in STYLE_LABELS.items():
+            self.agent_style.addItem(label, st.value)
+        idx = self.agent_style.findData(self.settings.sandbox_agent_style)
+        self.agent_style.setCurrentIndex(max(0, idx))
+        self.agent_style.setToolTip(
+            "Entre os lances aceitos pelo nível, favorece xeques/capturas/ataque (Agressivo) ou lances "
+            "tranquilos/desenvolvimento/roque (Posicional). Não vale para o Super inteligente."
+        )
+        self.agent_style.currentIndexChanged.connect(self._levels_changed)
+        af.addRow("Estilo do agente", self.agent_style)
         self.level_desc = QLabel("")
         self.level_desc.setObjectName("Muted")
         self.level_desc.setWordWrap(True)
@@ -183,6 +200,14 @@ class SandboxPage(QWidget):
         self.agent_msg.setObjectName("Muted")
         af.addRow(self.agent_msg)
         side.addWidget(agent_box)
+
+        cand_box = QGroupBox("Lances candidatos do agente")
+        cbl = QVBoxLayout(cand_box)
+        self.cands = CandidatesPanel("Opções na vez do agente", show_pick=True, allow_play=True)
+        self.cands.playRequested.connect(self._play_chosen)
+        self.cands.clear("Ative o agente: na vez dele aparecem os lances com probabilidades e tipos.")
+        cbl.addWidget(self.cands)
+        side.addWidget(cand_box)
 
         stats_box = QGroupBox("Contadores")
         sl = QVBoxLayout(stats_box)
@@ -235,6 +260,7 @@ class SandboxPage(QWidget):
         self._timer.start(50)
         sessions.bridge.state.connect(lambda _o, n, r: self.chip.set_state(n, r))
         sessions.bridge.message.connect(self._on_message)
+        sessions.bridge.analysis.connect(self._on_analysis)
         sessions.runningChanged.connect(self._on_running)
         self._levels_changed()
         self._refresh_perf()
@@ -271,9 +297,15 @@ class SandboxPage(QWidget):
         akey = str(self.agent_level.currentData())
         okey = str(self.opp_level.currentData())
         self.skill.setEnabled(okey == SKILL_KEY and not self.agent_running)
+        self.agent_style.setEnabled(akey not in ("super", MANUAL_KEY) and not self.agent_running)
+        self.settings.sandbox_agent_style = str(self.agent_style.currentData())
         self._game_form.setRowVisible(self.skill, okey == SKILL_KEY)
-        text = level(akey).description
-        if akey != "super" and self.learn.isChecked():
+        text = (
+            "Na vez do agente, você escolhe entre os candidatos e ele executa o lance."
+            if akey == MANUAL_KEY
+            else level(akey).description
+        )
+        if akey not in ("super", MANUAL_KEY) and self.learn.isChecked():
             text += " Usa o histórico aprendido."
         self.level_desc.setText(text)
         self.settings.sandbox_agent_level = akey
@@ -311,7 +343,40 @@ class SandboxPage(QWidget):
             self.learning.clear()
             self._refresh_perf()
 
+    def _on_analysis(self, a: EngineAnalysis) -> None:
+        if not self.agent_running:
+            return
+        board = chess.Board(a.fen)
+        if board.turn != self.game.agent_color or board.is_game_over():
+            self.cands.clear("Vez do adversário…")
+            return
+        akey = self._run_levels[0]
+        strength = LEVELS.get(akey) if akey != "super" else None
+        book = self.learning if self.learn.isChecked() and strength is not None else None
+        style = PlayStyle(str(self.agent_style.currentData()))
+        cands = build_candidates(board, a, strength, book, style)
+        title = (
+            "Escolha o lance do agente"
+            if akey == MANUAL_KEY
+            else f"Opções na vez do agente ({_level_label(akey)})"
+        )
+        self.cands.set_candidates(cands, style_options(cands), title)
+        self._cands_pid = a.position_id
+
+    def _play_chosen(self, uci: str) -> None:
+        ctrl = self.sessions.controller
+        if ctrl is None or not self.agent_running:
+            return
+        self.cands.set_play_enabled(False)
+        ctrl.choose_move(uci)
+
     def _poll(self) -> None:
+        ctrl = self.sessions.controller
+        if self.agent_running and ctrl is not None and self._run_levels[0] == MANUAL_KEY:
+            waiting = ctrl.awaiting_choice_position_id
+            enabled = waiting is not None and waiting == getattr(self, "_cands_pid", None)
+            if enabled != self.cands.play_enabled:
+                self.cands.set_play_enabled(enabled)
         if self._finished:
             self._record_finished()
         if self._dirty:
@@ -416,9 +481,20 @@ class SandboxPage(QWidget):
             okey = "humano" if self.opp_kind.currentIndex() != 0 else str(self.opp_level.currentData())
             self._run_levels = (akey, okey)
             book = self.learning if self.learn.isChecked() else None
-            policy = MovePolicy(level(akey), book)
+            manual = akey == MANUAL_KEY
+            policy = (
+                None
+                if manual
+                else MovePolicy(level(akey), book, style=PlayStyle(str(self.agent_style.currentData())))
+            )
             self.sessions.start(
-                capture, SessionMode.SANDBOX_AUTOPLAY, src, executor, agent, move_policy=policy
+                capture,
+                SessionMode.SANDBOX_AUTOPLAY,
+                src,
+                executor,
+                agent,
+                move_policy=policy,
+                manual_choice=manual,
             )
         except Exception as exc:
             log.exception("Falha ao iniciar agente")
@@ -428,7 +504,7 @@ class SandboxPage(QWidget):
             self.agent_msg.setText(f"Não foi possível iniciar: {exc}")
             return
         self.agent_controls.set_running(True, False)
-        for w in (self.agent_level, self.opp_level, self.skill, self.learn):
+        for w in (self.agent_level, self.opp_level, self.skill, self.learn, self.agent_style):
             w.setEnabled(False)  # o nível vale para a sessão inteira; mude com o agente parado
         self.board.window().installEventFilter(self)
         self._start_opponent()
@@ -512,6 +588,7 @@ class SandboxPage(QWidget):
         if not running and self.agent_running:
             self.agent_running = False
             self._record_finished()
+            self.cands.clear("Agente parado.")
             self.agent_level.setEnabled(True)
             self.opp_level.setEnabled(True)
             self.learn.setEnabled(self.learning is not None)

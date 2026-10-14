@@ -153,3 +153,59 @@ def test_headless_levels_and_learning(qgui, tmp_path):
         (rec,) = store.level_records()
         assert (rec.agent_level, rec.opponent_level) == ("iniciante", "super")
     assert g.agent_acpl is not None and g.agent_acpl > 0
+
+
+def test_gui_you_choose_mode_executes_selected_candidate(qgui):
+    """Modo "Você escolhe": o agente espera, mostra candidatos e executa o lance escolhido."""
+    from argus.bootstrap import Services
+    from argus.ui.main_window import MainWindow
+
+    services = Services()
+    services.settings.stable_frames = 2
+    services.settings.multipv = 4
+    win = MainWindow(services)
+    win.resize(1200, 800)
+    win.show()
+    win.goto("sandbox")
+    page = win.sandbox
+    page.source.setCurrentIndex(1)
+    page.opp_time.setValue(0.02)
+    page.color.setCurrentIndex(0)
+    page.agent_level.setCurrentIndex(page.agent_level.findData("manual"))
+    assert not page.agent_style.isEnabled()
+    page.start_agent()
+    ctrl = win.sessions.controller
+    assert ctrl is not None and ctrl.config.manual_choice and ctrl.config.move_policy is None
+    assert _wait(qgui, lambda: page.cands.play_enabled and len(page.cands.candidates) >= 2, 30)
+    # Nada é executado enquanto você não escolhe
+    _wait(qgui, lambda: False, 0.5)
+    assert page.game.board.move_stack == []
+    pick = page.cands.candidates[1]  # deliberadamente não o melhor lance
+    page.cands.playRequested.emit(pick.move_uci)
+    assert _wait(qgui, lambda: ctrl.verified_moves >= 1, 15)
+    assert page.game.board.move_stack[0].uci() == pick.move_uci
+    win.sessions.stop()
+    assert page.game.stats.rejected_actions == 0
+    win.close()
+
+
+def test_choice_outside_waiting_position_is_ignored(recognizer):
+    """Escolha sem o agente aguardando (ou para posição antiga) não executa nada."""
+    from argus.execution.local_sandbox import HeadlessSandboxTarget, LocalSandboxExecutor
+    from argus.orchestrator.controller import ControllerConfig, SessionController
+    from argus.orchestrator.event_bus import ControllerListener
+    from argus.sandbox.game import SandboxBoardModel, SandboxGame
+
+    game = SandboxGame()
+    executor = LocalSandboxExecutor(HeadlessSandboxTarget(SandboxBoardModel(game)))
+    ctrl = SessionController(recognizer, None, executor, ControllerConfig(manual_choice=True))
+    msgs: list[str] = []
+
+    class L(ControllerListener):
+        def on_message(self, level: str, text: str) -> None:
+            msgs.append(text)
+
+    ctrl.add_listener(L())
+    ctrl._apply_command("choose", "e2e4")
+    assert any("ignorada" in m for m in msgs)
+    assert executor.log == [] and game.board.move_stack == []

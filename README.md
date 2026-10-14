@@ -73,6 +73,10 @@ scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
 * **Aprender com as partidas do laboratório**: cada partida guarda (SQLite local) o resultado de
   cada lance das aberturas jogadas; nas próximas, entre os lances aceitáveis do nível, o agente
   prefere os que levaram a vitórias e evita os que perderam. Não vale para o Super inteligente.
+* **Você escolhe**: na vez do agente aparecem os candidatos (com as probabilidades e tipos acima)
+  e ele executa o lance em que você clicar em **Jogar**.
+* **Estilo do agente** (Equilibrado / Agressivo / Posicional) e, em cada candidato, a **chance de o
+  nível sortear** aquele lance.
 * **Desempenho por nível**: placar V/E/D, % de pontos e perda média por lance para cada par de
   níveis; botão para limpar.
 * Medir os níveis entre si: `uv run python scripts/strength_ladder.py --games 10`
@@ -94,6 +98,13 @@ Só no Laboratório: nada disso joga em telas de outros jogos/sites (ver
    * na vez do adversário: "Vez do adversário — aguardando", com a resposta mais forte dele;
    * **cada lance** (seu e do adversário) é avaliado: melhor lance · boa · imprecisão · erro ·
      erro grave, com o melhor lance alternativo; o PGN exportado sai anotado (`?!`, `?`, `??`).
+
+**Suas opções de lance** (ao lado da instrução): até 8 candidatos do Stockfish (ajuste em
+"Opções de lance"), cada um com avaliação, **pontuação esperada**, barra de **vitória/empate/derrota**
+do modelo do Stockfish, qualidade, tipos (xeque, captura, sacrifício, ataque ao rei,
+desenvolvimento, roque, peão passado, lance tranquilo…) e o plano. Botões **Melhor lance**,
+**Mais seguro**, **Agressivo** e **Posicional** mostram uma opção de cada tipo; clicar num lance
+troca a seta e o plano — você escolhe e joga.
 
 "Analisar os dois lados" mostra o melhor lance de quem estiver na vez. Use contra o computador,
 em treino ou análise — em partidas contra pessoas as plataformas proíbem assistência de motor.

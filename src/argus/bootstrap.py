@@ -68,7 +68,7 @@ class Services:
 
     def profile(self) -> AnalysisProfile:
         base = PROFILES.get(self.settings.analysis_profile, PROFILES["instantaneo"])
-        return AnalysisProfile(base.name, base.time_s, max(1, min(5, self.settings.multipv)), base.depth)
+        return AnalysisProfile(base.name, base.time_s, max(1, min(8, self.settings.multipv)), base.depth)
 
     def health(self) -> list[HealthItem]:
         items: list[HealthItem] = []

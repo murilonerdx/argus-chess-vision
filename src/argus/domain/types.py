@@ -160,6 +160,9 @@ class EngineLine:
     score_cp: int | None  # perspectiva das Brancas
     mate: int | None  # perspectiva das Brancas
     depth: int
+    # Vitória/empate/derrota em permilagem, perspectiva das Brancas (modelo WDL do Stockfish,
+    # ``UCI_ShowWDL``); None se o motor não informar.
+    wdl: tuple[int, int, int] | None = None
 
 
 @dataclass(frozen=True)

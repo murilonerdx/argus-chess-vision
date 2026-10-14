@@ -106,7 +106,7 @@ class StockfishClient:
 
     def _configure(self, opts: EngineOptions) -> None:
         assert self._engine is not None
-        cfg: dict[str, int] = {}
+        cfg: dict[str, int | bool] = {}
         available = self._engine.options
         if "Threads" in available:
             cfg["Threads"] = max(1, opts.threads)
@@ -114,6 +114,8 @@ class StockfishClient:
             cfg["Hash"] = max(1, opts.hash_mb)
         if opts.skill_level is not None and "Skill Level" in available:
             cfg["Skill Level"] = int(min(20, max(0, opts.skill_level)))
+        if "UCI_ShowWDL" in available:
+            cfg["UCI_ShowWDL"] = True  # probabilidades V/E/D por linha
         if cfg:
             self._engine.configure(cfg)
 
