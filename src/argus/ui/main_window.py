@@ -1,9 +1,11 @@
-"""Janela principal: sidebar, páginas, botão PARAR sempre visível e atalhos de emergência."""
+"""Janela principal: sidebar, páginas, botão PARAR sempre visível, atalhos e paleta de comandos."""
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
+from collections.abc import Callable
 
 import chess
 import chess.pgn
@@ -26,12 +28,17 @@ from PySide6.QtWidgets import (
 )
 
 from argus.bootstrap import Services
+from argus.capture.board_finder import ScreenBoard
 from argus.capture.factory import start_with_fallback
+from argus.capture.monitors import MonitorInfo
 from argus.chess.fen import FenMetadata
 from argus.chess.openings import preload as preload_openings
 from argus.domain.types import BoardObservation, Orientation, Region
 from argus.orchestrator.controller import SessionMode
 from argus.storage.settings import RegionProfile
+from argus.ui.bindings import ACTIONS, ShortcutManager, fixed_shortcuts
+from argus.ui.board_scan import BoardScanner, ScanFn, ScanResult, WatchMode
+from argus.ui.components.command_palette import Command, CommandPalette
 from argus.ui.components.common import NotificationToast, StatusChip
 from argus.ui.components.region_overlay import RegionSelectionOverlay
 from argus.ui.dialogs.metadata_dialog import MetadataDialog
@@ -122,7 +129,7 @@ class MainWindow(QMainWindow):
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
-        self.settings_page = SettingsPage(services)
+        self.settings_page = SettingsPage(services, fixed_keys=fixed_shortcuts(len(PAGES)))
         for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.vision, self.engine, self.history, self.bench,
                      self.settings_page):  # fmt: skip
             inner = QWidget()
@@ -152,6 +159,10 @@ class MainWindow(QMainWindow):
         self.monitor.startRequested.connect(self.start_observation)
         self.monitor.resyncRequested.connect(self._ask_metadata)
         self.monitor.openPlannerRequested.connect(self._open_planner_from_monitor)
+        self.monitor.findBoardRequested.connect(self.find_board)
+        self.monitor.watchToggled.connect(self.set_watch_mode)
+        # depois do sessions.stop ligado pela própria página: o vigia não religa onde você parou
+        self.monitor.controls.stopRequested.connect(self._note_manual_stop)
         self.vision.useAsInitial.connect(self._use_initial_from_vision)
         self.settings_page.changed.connect(self._apply_settings)
         b = self.sessions.bridge
@@ -165,6 +176,18 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(seq), self, self.emergency_stop, Qt.ShortcutContext.ApplicationShortcut)
         for i in range(len(PAGES)):
             QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda i=i: self.nav.setCurrentRow(i))
+
+        # ------------------------------------- achar tabuleiro, vigia, atalhos, paleta
+        self.command_palette = CommandPalette(self)
+        self.scanner = BoardScanner(parent=self)
+        self.scanner.finished.connect(self._scan_done)
+        self.last_scan: ScanResult | None = None
+        self.watch = WatchMode(BoardScanner(parent=self), self._monitor_busy, self._own_regions, parent=self)
+        self.watch.boardFound.connect(self._watch_found)
+        self.watch.status.connect(self.monitor.set_watch_status)
+        self._last_found: ScreenBoard | None = None
+        self.shortcuts = ShortcutManager(self, self._action_handlers(), fixed_shortcuts(len(PAGES)))
+        self.shortcuts.warning.connect(lambda text: self._message("warning", text))
 
         region = services.settings.last_region
         if region is not None:
@@ -202,10 +225,217 @@ class MainWindow(QMainWindow):
                 self._message("info", f"Atalho global de emergência ativo: {s.emergency_hotkey}")
             else:
                 self._message("warning", hk.error)
+        self.shortcuts.apply(s.extra)  # recria os atalhos na hora (rebind ao vivo)
+        if self.shortcuts.active_globals:
+            names = ", ".join(self.shortcuts.bindings[a].seq for a in self.shortcuts.active_globals)
+            self._message("info", f"Atalhos globais ativos: {names}")
+        try:
+            self.watch.set_interval(float(s.extra.get("watch_interval_s", 3.0)))
+        except (TypeError, ValueError):
+            self.watch.set_interval(3.0)
+        self.set_watch_mode(bool(s.extra.get("watch_mode", False)), save=False)
+
+    # ------------------------------------------------- atalhos e paleta
+    def _action_handlers(self) -> dict[str, Callable[[], None]]:
+        return {
+            "select_region": self.select_region,
+            "find_board": self.find_board,
+            "toggle_analysis": self.toggle_analysis,
+            "pause_resume": self.pause_resume,
+            "flip_orientation": self.monitor.flip,
+            "open_in_planner": self._open_planner_from_monitor,
+            "new_lab_game": self.new_lab_game,
+            "command_palette": self.open_palette,
+            "export_pgn": self.export_pgn,
+            "toggle_watch": lambda: self.set_watch_mode(not self.watch.enabled),
+        }
+
+    def palette_commands(self) -> list[Command]:
+        """Ações (com o atalho ativo) + páginas + PARAR, na ordem em que a paleta vazia as lista."""
+        cmds = [
+            Command(
+                a.id,
+                a.label,
+                functools.partial(self.shortcuts.trigger, a.id),
+                self.shortcuts.sequence(a.id),
+                "ação",
+                a.keywords,
+            )
+            for a in ACTIONS
+            if a.id != "command_palette"
+        ]
+        for i, (key, label, _ic) in enumerate(PAGES):
+            shortcut = f"Ctrl+{i + 1}" if i < 9 else ""
+            cmds.append(
+                Command(
+                    f"page:{key}",
+                    f"Ir para {label}",
+                    functools.partial(self.goto, key),
+                    shortcut,
+                    "página",
+                    key,
+                )
+            )
+        cmds.append(
+            Command(
+                "emergency_stop",
+                "PARAR tudo (emergência)",
+                self.emergency_stop,
+                "F12",
+                "ação",
+                "stop interromper",
+            )
+        )
+        return cmds
+
+    def open_palette(self) -> None:
+        if self.command_palette.isVisible():
+            self.command_palette.close()
+            return
+        self.command_palette.open(self.palette_commands(), self)
+
+    def toggle_analysis(self) -> None:
+        if self.sessions.running:
+            self._note_manual_stop()
+            self.sessions.stop()
+        else:
+            self._start_analysis_flow()
+
+    def pause_resume(self) -> None:
+        if not self.sessions.running:
+            self._message("info", "Nenhuma sessão ativa para pausar")
+        elif self.sessions.paused:
+            self.sessions.resume()
+        else:
+            self.sessions.pause()
+
+    def new_lab_game(self) -> None:
+        self.goto("sandbox")
+        self.sandbox.new_game()
+
+    def export_pgn(self) -> None:
+        if PAGES[self.nav.currentRow()][0] == "sandbox":
+            self.sandbox._export_selected()
+        else:
+            self.goto("monitor")
+            self.monitor.export_pgn()
+
+    # ---------------------------------------------- achar tabuleiro e vigia
+    def set_scan_fn(self, fn: ScanFn) -> None:
+        """Troca a varredura da tela (testes injetam capturas falsas)."""
+        self.scanner.scan_fn = fn
+        self.watch.scanner.scan_fn = fn
+
+    def _monitor_busy(self) -> bool:
+        """O vigia só varre com o Monitor ocioso (sem sessão e sem seleção manual aberta)."""
+        return self.sessions.running or self._overlay is not None
+
+    def _own_regions(self) -> list[Region]:
+        """Janelas visíveis do ARGUS em coordenadas físicas (tabuleiros sob elas não contam)."""
+        out: list[Region] = []
+        try:
+            from argus.capture.monitors import list_monitors
+
+            monitors = list_monitors()
+            for w in QApplication.topLevelWidgets():
+                if w.isVisible() and not w.isMinimized() and w is not self.command_palette:
+                    r = self._window_region(w, monitors)
+                    if r is not None:
+                        out.append(r)
+        except Exception:
+            log.debug("Sem geometria das janelas do ARGUS", exc_info=True)
+        return out
+
+    def _window_region(self, w: QWidget, monitors: list[MonitorInfo] | None = None) -> Region | None:
+        handle = w.windowHandle()
+        screen = handle.screen() if handle is not None else None
+        if screen is None:
+            return None
+        from argus.capture.monitors import list_monitors
+        from argus.execution.coordinate_transform import build_mapping
+
+        g = screen.geometry()
+        mons = monitors if monitors is not None else list_monitors()
+        mapping = build_mapping(
+            screen.name(), (g.x(), g.y(), g.width(), g.height()), screen.devicePixelRatio(), mons
+        )
+        fg = w.frameGeometry()
+        return mapping.logical_rect_to_region(fg.x(), fg.y(), fg.width(), fg.height())
+
+    def find_board(self) -> None:
+        """Varre a tela em segundo plano; achando, segue o mesmo caminho da confirmação manual."""
+        if self._overlay is not None:  # a seleção manual escurece a tela: a varredura não veria nada
+            self._message("info", "Conclua ou cancele a seleção de região antes de procurar o tabuleiro")
+            return
+        if not self.scanner.scan(self._own_regions(), tag="manual"):
+            self._message("info", "Já estou procurando um tabuleiro…")
+            return
+        self.monitor.set_find_busy(True)
+        self._message("info", "Procurando tabuleiro na tela (todos os monitores)…")
+
+    def _scan_done(self, res: object) -> None:
+        if not isinstance(res, ScanResult):
+            return
+        self.monitor.set_find_busy(False)
+        self.last_scan = res
+        if res.error:
+            self._message("error", f"Não foi possível capturar a tela: {res.error}")
+            return
+        if not res.boards:
+            hint = (
+                " (os que vi estão sob a janela do ARGUS — mova-a para o lado)"
+                if res.dropped_own
+                else " Deixe o tabuleiro inteiro visível, sem janelas por cima, ou use Selecionar região."
+            )
+            self._message("warning", f"Nenhum tabuleiro achado na tela.{hint}")
+            return
+        best = res.boards[0]
+        self._use_found(best)
+        n = len(res.boards)
+        others = f" ({n} na tela; escolhi o de maior pontuação)" if n > 1 else ""
+        self._message(
+            "info",
+            f"Tabuleiro achado em {res.elapsed_s:.1f} s: {best.board.width}×{best.board.height} px em "
+            f"{best.region.monitor_id}{others}",
+        )
+
+    def _use_found(self, found: ScreenBoard) -> None:
+        self._last_found = found
+        self._region_selected(found.region)  # mesmo caminho de "Confirmar e iniciar"
+
+    def set_watch_mode(self, on: bool, save: bool = True) -> None:
+        changed = on != self.watch.enabled
+        self.watch.set_enabled(on)
+        self.monitor.set_watch_checked(on)
+        if save:
+            self.services.settings.extra["watch_mode"] = on
+            self.services.save()
+        if changed:
+            self._message(
+                "info",
+                "Modo vigia ligado: com o Monitor ocioso, procuro um tabuleiro na tela e começo a observar"
+                if on
+                else "Modo vigia desligado",
+            )
+
+    def _watch_found(self, found: object) -> None:
+        if isinstance(found, ScreenBoard) and not self.sessions.running:
+            self._use_found(found)
+
+    def _note_manual_stop(self) -> None:
+        """Parada pelo usuário: o vigia ignora esse tabuleiro até ele sair do lugar."""
+        if not self.watch.enabled:
+            return
+        if self._last_found is not None and self.monitor.region == self._last_found.region:
+            self.watch.ignore(self._last_found.board)
+        elif self.monitor.region is not None:
+            self.watch.ignore(self.monitor.region)
 
     # --------------------------------------------------------------- ações
     def emergency_stop(self) -> None:
         self.sessions.stop()
+        if self.watch.enabled:  # PARAR interrompe toda automação, inclusive o vigia
+            self.set_watch_mode(False)
         self.top_msg.setText("Parado pelo usuário — controle devolvido.")
         self.toast.show_message("PARADO: captura, análise e autoplay interrompidos.", "warning")
 
@@ -246,19 +476,9 @@ class MainWindow(QMainWindow):
 
     def _warn_if_covering(self, region: Region) -> bool:
         """Avisa se a própria janela do ARGUS está sobre a região capturada."""
-        handle = self.windowHandle()
-        screen = handle.screen() if handle is not None else None
-        if screen is None:
+        mine = self._window_region(self)
+        if mine is None:
             return False
-        g = screen.geometry()
-        from argus.capture.monitors import list_monitors
-        from argus.execution.coordinate_transform import build_mapping
-
-        mapping = build_mapping(
-            screen.name(), (g.x(), g.y(), g.width(), g.height()), screen.devicePixelRatio(), list_monitors()
-        )
-        fg = self.frameGeometry()
-        mine = mapping.logical_rect_to_region(fg.x(), fg.y(), fg.width(), fg.height())
         overlap = not (
             mine.right <= region.left
             or region.right <= mine.left
@@ -346,11 +566,13 @@ class MainWindow(QMainWindow):
         self.goto("planner")
 
     def closeEvent(self, e: QCloseEvent) -> None:
+        self.watch.set_enabled(False)
         self.sessions.stop()
         self.sandbox.shutdown()
         self.planner.shutdown()
         self.play.shutdown()
         if self._hotkey is not None:
             self._hotkey.stop()
+        self.shortcuts.stop_globals()
         self.services.save()
         super().closeEvent(e)

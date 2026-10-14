@@ -10,7 +10,9 @@ from pathlib import Path
 
 import chess
 from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -18,6 +20,8 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -34,6 +38,17 @@ from argus.bootstrap import Services
 from argus.chess.analysis import PROFILES
 from argus.storage.settings import app_data_dir
 from argus.storage.sqlite import SessionStore
+from argus.ui.bindings import (
+    ACTIONS,
+    SETTINGS_KEY,
+    Binding,
+    effective_bindings,
+    fixed_shortcuts,
+    global_supported,
+    normalize,
+    problems,
+    to_settings,
+)
 from argus.ui.components.common import EngineScore
 from argus.ui.icons import icon
 
@@ -390,9 +405,12 @@ class BenchmarkPage(QWidget):
 class SettingsPage(QWidget):
     changed = Signal()
 
-    def __init__(self, services: Services, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, services: Services, parent: QWidget | None = None, fixed_keys: dict[str, str] | None = None
+    ) -> None:
         super().__init__(parent)
         self.services = services
+        self.fixed_keys = fixed_keys if fixed_keys is not None else fixed_shortcuts(9)
         s = services.settings
         root = QVBoxLayout(self)
         root.addWidget(_title("Configurações"))
@@ -440,6 +458,23 @@ class SettingsPage(QWidget):
         logs.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         g.addRow(logs)
         root.addWidget(safety)
+        auto = QGroupBox("Vigia e salvamento automático")
+        af = QFormLayout(auto)
+        self.watch_interval = QDoubleSpinBox()
+        self.watch_interval.setRange(1.0, 60.0)
+        self.watch_interval.setSuffix(" s")
+        self.watch_interval.setValue(float(s.extra.get("watch_interval_s", 3.0)))
+        self.watch_interval.setToolTip("Modo vigia (Monitor): intervalo entre varreduras da tela")
+        af.addRow("Intervalo do modo vigia", self.watch_interval)
+        self.autosave = QCheckBox("Salvar o PGN do Monitor automaticamente (fim de partida ou ao parar)")
+        self.autosave.setChecked(bool(s.extra.get("autosave_pgn", True)))
+        af.addRow(self.autosave)
+        pgn_dir = QLabel(f"Pasta: {app_data_dir() / 'pgn'}")
+        pgn_dir.setObjectName("Muted")
+        pgn_dir.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        af.addRow(pgn_dir)
+        root.addWidget(auto)
+        root.addWidget(self._build_keys())
         save = QPushButton("Salvar")
         save.setObjectName("Primary")
         save.clicked.connect(self._save)
@@ -447,6 +482,120 @@ class SettingsPage(QWidget):
         self.msg = QLabel("")
         root.addWidget(self.msg)
         root.addStretch(1)
+
+    # ------------------------------------------------------------ atalhos
+    def _build_keys(self) -> QGroupBox:
+        box = QGroupBox("Atalhos")
+        lay = QVBoxLayout(box)
+        hint = QLabel(
+            "Clique no campo e pressione a combinação (Ctrl/Alt + tecla; F1–F12 valem sozinhas). Fixos: "
+            "PARAR (F12, Ctrl+Shift+X, Ctrl+.) e Ctrl+1…9 (páginas). “Global” funciona com o ARGUS em "
+            "segundo plano — só no Windows — e só dispara ações do próprio ARGUS."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self.keys_table = QTableWidget(len(ACTIONS), 3)
+        self.keys_table.setHorizontalHeaderLabels(["Ação", "Atalho", "Global (Windows)"])
+        self.keys_table.verticalHeader().setVisible(False)
+        self.keys_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.keys_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.keys_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.key_edits: dict[str, QKeySequenceEdit] = {}
+        self.key_globals: dict[str, QCheckBox] = {}
+        for row, a in enumerate(ACTIONS):
+            self.keys_table.setItem(row, 0, QTableWidgetItem(a.label))
+            edit = QKeySequenceEdit()
+            edit.setMaximumSequenceLength(1)
+            edit.setClearButtonEnabled(True)
+            edit.setMinimumWidth(170)
+            edit.keySequenceChanged.connect(lambda _ks: self._check_keys())
+            self.keys_table.setCellWidget(row, 1, edit)
+            cb = QCheckBox("global")
+            cb.setEnabled(a.can_be_global)
+            cb.setToolTip(
+                "Funciona mesmo com outra janela em foco (RegisterHotKey, só Windows)"
+                if a.can_be_global
+                else "Esta ação só faz sentido com o ARGUS em foco"
+            )
+            cb.toggled.connect(lambda _on: self._check_keys())
+            self.keys_table.setCellWidget(row, 2, cb)
+            self.key_edits[a.id] = edit
+            self.key_globals[a.id] = cb
+        self.keys_table.setMinimumHeight(36 + 32 * len(ACTIONS))
+        lay.addWidget(self.keys_table)
+        self.keys_warn = QLabel("")
+        self.keys_warn.setWordWrap(True)
+        self.keys_warn.setStyleSheet("color: #f0883e;")
+        lay.addWidget(self.keys_warn)
+        row_btns = QHBoxLayout()
+        apply_btn = QPushButton(icon("keyboard"), "Aplicar atalhos")
+        apply_btn.clicked.connect(self.apply_keys)
+        row_btns.addWidget(apply_btn)
+        self.restore_keys_btn = QPushButton("Restaurar padrões")
+        self.restore_keys_btn.clicked.connect(self.restore_default_keys)
+        row_btns.addWidget(self.restore_keys_btn)
+        row_btns.addStretch(1)
+        lay.addLayout(row_btns)
+        self.load_keys()
+        return box
+
+    def load_keys(self) -> None:
+        self._set_key_widgets(effective_bindings(self.services.settings.extra))
+
+    def _set_key_widgets(self, bindings: dict[str, Binding]) -> None:
+        for a in ACTIONS:
+            b = bindings.get(a.id, Binding(a.default))
+            edit, cb = self.key_edits[a.id], self.key_globals[a.id]
+            edit.blockSignals(True)
+            edit.setKeySequence(QKeySequence.fromString(b.seq, QKeySequence.SequenceFormat.PortableText))
+            edit.blockSignals(False)
+            cb.blockSignals(True)
+            cb.setChecked(b.is_global and a.can_be_global)
+            cb.blockSignals(False)
+        self._check_keys()
+
+    def key_bindings(self) -> dict[str, Binding]:
+        out: dict[str, Binding] = {}
+        for a in ACTIONS:
+            raw = self.key_edits[a.id].keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+            norm = normalize(raw)
+            out[a.id] = Binding(norm if norm is not None else raw, self.key_globals[a.id].isChecked())
+        return out
+
+    def _check_keys(self) -> list[str]:
+        """Valida a tabela ao vivo: inválidos, conflitos (entre ações e com os fixos), global impossível."""
+        bindings = self.key_bindings()
+        found = problems(bindings, self.fixed_keys)
+        msgs = [p.message for p in found]
+        bad = {p.action_id for p in found}
+        for a in ACTIONS:
+            b = bindings[a.id]
+            if b.is_global and b.seq and not global_supported(b.seq):
+                msgs.append(f"“{a.label}”: {b.seq} não pode ser atalho global")
+                bad.add(a.id)
+        for a in ACTIONS:
+            self.key_edits[a.id].setStyleSheet("border: 1px solid #f0564f;" if a.id in bad else "")
+        self.keys_warn.setText("⚠ " + " · ".join(msgs) if msgs else "")
+        return msgs
+
+    def _store_keys(self) -> None:
+        self.services.settings.extra[SETTINGS_KEY] = to_settings(self.key_bindings())
+
+    def apply_keys(self) -> None:
+        """Salva os atalhos e os aplica na hora (um atalho em conflito fica desativado, com aviso)."""
+        msgs = self._check_keys()
+        self._store_keys()
+        self.services.save()
+        self.msg.setText("Atalhos aplicados." + (f" {len(msgs)} aviso(s) acima." if msgs else ""))
+        self.changed.emit()
+
+    def restore_default_keys(self) -> None:
+        self._set_key_widgets({a.id: Binding(a.default) for a in ACTIONS})
+        self.apply_keys()
 
     def _wipe(self) -> None:
         folder = app_data_dir() / "recordings"
@@ -465,6 +614,10 @@ class SettingsPage(QWidget):
         s.record_frames = self.record.isChecked()
         s.sounds_enabled = self.sounds.isChecked()
         s.theme = self.theme.currentText()
+        s.extra["watch_interval_s"] = self.watch_interval.value()
+        s.extra["autosave_pgn"] = self.autosave.isChecked()
+        self._check_keys()
+        self._store_keys()
         self.services.save()
         self.msg.setText("Salvo. Algumas opções valem a partir da próxima sessão.")
         self.changed.emit()

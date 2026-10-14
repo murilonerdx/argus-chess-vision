@@ -69,6 +69,8 @@ class MonitorPage(QWidget):
     startRequested = Signal()
     resyncRequested = Signal(object)  # BoardObservation
     openPlannerRequested = Signal()
+    findBoardRequested = Signal()
+    watchToggled = Signal(bool)
 
     def __init__(self, sessions: SessionManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -92,6 +94,13 @@ class MonitorPage(QWidget):
         self.select_btn = QPushButton(icon("region"), "Selecionar região")
         self.select_btn.clicked.connect(self.selectRegionRequested)
         top.addWidget(self.select_btn)
+        self.find_btn = QPushButton(icon("search"), "Achar tabuleiro")
+        self.find_btn.setToolTip(
+            "Procura um tabuleiro na tela inteira (todos os monitores) e começa a observar o melhor — "
+            "o mesmo que selecionar a região à mão"
+        )
+        self.find_btn.clicked.connect(self.findBoardRequested)
+        top.addWidget(self.find_btn)
         self.controls = StartStopControl(start_text="Iniciar análise")
         self.controls.startRequested.connect(self.startRequested)
         self.controls.pauseRequested.connect(sessions.pause)
@@ -99,6 +108,19 @@ class MonitorPage(QWidget):
         self.controls.stopRequested.connect(sessions.stop)
         top.addWidget(self.controls)
         root.addLayout(top)
+        watch_row = QHBoxLayout()
+        self.watch_cb = QCheckBox("Modo vigia")
+        self.watch_cb.setToolTip(
+            "Com o Monitor ocioso, procura um tabuleiro na tela a cada poucos segundos; quando o mesmo "
+            "tabuleiro aparece duas vezes seguidas no mesmo lugar, seleciona e começa a observar. "
+            "Nenhuma imagem é gravada."
+        )
+        self.watch_cb.toggled.connect(self.watchToggled)
+        watch_row.addWidget(self.watch_cb)
+        self.watch_lbl = QLabel("")
+        self.watch_lbl.setObjectName("Muted")
+        watch_row.addWidget(self.watch_lbl, 1)
+        root.addLayout(watch_row)
 
         # -------------------------------------------- treinador (sua cor / sua vez)
         coach_row = QHBoxLayout()
@@ -408,6 +430,21 @@ class MonitorPage(QWidget):
         elif mine is not None:
             self.coach_review.setText(f"Adversário jogou <b>{r.san}</b> — {r.quality.value}")
 
+    # ------------------------------------------------- achar tabuleiro / vigia
+    def set_find_busy(self, busy: bool) -> None:
+        self.find_btn.setEnabled(not busy)
+        self.find_btn.setText("Procurando…" if busy else "Achar tabuleiro")
+
+    def set_watch_checked(self, on: bool) -> None:
+        self.watch_cb.blockSignals(True)
+        self.watch_cb.setChecked(on)
+        self.watch_cb.blockSignals(False)
+        if not on:
+            self.watch_lbl.setText("")
+
+    def set_watch_status(self, text: str) -> None:
+        self.watch_lbl.setText(text)
+
     # ----------------------------------------------------------------- região
     def set_region(self, region: Region | None) -> None:
         self.region = region
@@ -504,6 +541,7 @@ class MonitorPage(QWidget):
             for line in summary.lines:
                 self._log("info", line)
             self.coach_review.setText("<b>Resumo</b><br>" + "<br>".join(summary.lines))
+            self.sessions.autosave_pgn()  # fim de partida: PGN salvo sem precisar parar a sessão
 
     # ----------------------------------------------------------------- plano
     def _perspective(self) -> chess.Color:
@@ -668,6 +706,12 @@ class MonitorPage(QWidget):
     def _toggle_conf(self, on: bool) -> None:
         self.board.show_confidence = on
         self.board.update()
+
+    def flip(self) -> None:
+        self._flip()
+
+    def export_pgn(self) -> None:
+        self._export_pgn()
 
     def _flip(self) -> None:
         new = (

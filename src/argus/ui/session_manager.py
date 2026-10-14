@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import chess
 from PySide6.QtCore import QObject, Signal
@@ -41,6 +42,8 @@ class SessionManager(QObject):
         self.started_at = 0.0
         self.paused = False
         self.active_plan: Plan | None = None
+        self._autosaved: tuple[str, int] | None = None  # (sessão, meios-lances) do último PGN automático
+        self.last_autosave: Path | None = None
         try:
             self.store: SessionStore | None = SessionStore()
         except Exception:
@@ -121,6 +124,7 @@ class SessionManager(QObject):
         if ctrl is not None:
             ctrl.stop(timeout=1.0)
             self._persist(ctrl)
+            self.autosave_pgn()
         self._close_engine_async()
         self.paused = False
         self.runningChanged.emit(False, False)
@@ -146,6 +150,44 @@ class SessionManager(QObject):
             reviews=ctrl.reviews,
             metadata_verified=pos.metadata_verified if pos else False,
         )
+
+    def autosave_pgn(self) -> Path | None:
+        """Salva o PGN da sessão do Monitor em ``app_data_dir()/pgn/AAAA-MM-DD_HHMMSS.pgn``.
+
+        Chamado no fim da partida e ao parar uma sessão com lances (``settings.extra["autosave_pgn"]``,
+        ligado por padrão). Não repete o mesmo conteúdo (mesma sessão e mesmo número de lances).
+        """
+        if not self.services.settings.extra.get("autosave_pgn", True):
+            return None
+        ctrl = self.controller
+        if ctrl is None or ctrl.mode != SessionMode.OBSERVE:
+            return None
+        board = ctrl.tracker.board
+        if board is None or not board.move_stack:
+            return None
+        key = (self.session_id, len(board.move_stack))
+        if key == self._autosaved:
+            return None
+        try:
+            pgn = self.current_pgn()
+            if not pgn:
+                return None
+            folder = app_data_dir() / "pgn"
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y-%m-%d_%H%M%S")
+            path = folder / f"{stamp}.pgn"
+            n = 2
+            while path.exists():  # duas partidas no mesmo segundo
+                path = folder / f"{stamp}-{n}.pgn"
+                n += 1
+            path.write_text(pgn + "\n", encoding="utf-8")
+        except OSError:
+            log.exception("Falha ao salvar o PGN automaticamente")
+            return None
+        self._autosaved = key
+        self.last_autosave = path
+        self.bridge.message.emit("info", f"PGN salvo automaticamente em {path}")
+        return path
 
     def _persist(self, ctrl: SessionController) -> None:
         if self.store is None:
