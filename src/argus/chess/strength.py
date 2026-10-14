@@ -16,13 +16,16 @@ from __future__ import annotations
 import enum
 import math
 import random
-from dataclasses import dataclass
-from typing import Protocol
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Any, Protocol
 
 import chess
 
 from argus.chess.coach import MATE_CP
-from argus.chess.move_tags import AGGRESSIVE_TAGS, POSITIONAL_TAGS, move_tags
+from argus.chess.move_tags import AGGRESSIVE_TAGS, POSITIONAL_TAGS, Tag, move_tags
+from argus.chess.openings import KnownMove, OpeningBook
+from argus.chess.personality import Personality
 from argus.domain.types import EngineAnalysis, EngineLine
 
 
@@ -117,7 +120,9 @@ class MoveChoice:
     def describe(self, board: chess.Board) -> str:
         san = board.san(self.move)
         extra = " · histórico de partidas considerado" if self.learned else ""
-        if self.loss_cp <= 0:
+        if self.loss_cp < 0:
+            return f"{san} (lance fora das linhas calculadas{extra})"
+        if self.loss_cp == 0:
             return f"{san} (melhor linha{extra})"
         return f"{san} (−{self.loss_cp / 100:.2f} vs. a melhor linha{extra})"
 
@@ -147,14 +152,140 @@ STYLE_LABELS = {
     PlayStyle.POSITIONAL: "Posicional",
 }
 STYLE_BONUS_CP = 30.0
+MAX_BONUS_CP = 150.0  # teto do desconto de estilo/personalidade por lance
 
 
-def _style_bonus(board: chess.Board, uci: str, style: PlayStyle) -> float:
+def _style_bonus(tags: set[Tag], style: PlayStyle) -> float:
     if style == PlayStyle.BALANCED:
         return 0.0
-    tags = set(move_tags(board, chess.Move.from_uci(uci)))
     wanted = AGGRESSIVE_TAGS if style == PlayStyle.AGGRESSIVE else POSITIONAL_TAGS
     return STYLE_BONUS_CP if tags & wanted else 0.0
+
+
+# ----------------------------------------------------------------- força contínua (0–100)
+PRESET_VALUES = {"iniciante": 15, "convencional": 45, "forte": 75, "super": 100}
+
+
+def strength_from_value(value: float) -> StrengthLevel:
+    """Força contínua: 0 = muito fraco, 100 = Super inteligente (sempre a melhor linha).
+
+    Interpola temperatura, teto de perda e nº de linhas entre os presets; o resultado é
+    ordenado (mais força = menos perda média), o que ``scripts/strength_ladder.py`` mede.
+    """
+    v = max(0, min(100, round(value)))
+    if v >= 100:
+        return replace(LEVELS["super"], key="forca-100", label="Força 100 (Super inteligente)")
+    t = v / 100.0
+    temperature = 200.0 * (1.0 - t) ** 1.6 + 8.0
+    max_loss = int(50 + 750 * (1.0 - t) ** 1.3)
+    multipv = round(8 - 4 * t)
+    return StrengthLevel(
+        f"forca-{v}",
+        f"Força {v}",
+        f"Sorteia entre {multipv} linhas; perde no máximo {max_loss / 100:.1f} peão por lance.",
+        multipv,
+        temperature,
+        max_loss,
+        15.0 + 45.0 * (1.0 - t),
+    )
+
+
+# --------------------------------------------------------- dificuldade da posição
+class Difficulty(enum.StrEnum):
+    OBVIOUS = "lance óbvio"  # recaptura ou única jogada boa: quase nunca erra
+    NORMAL = "normal"
+    COMPLEX = "posição complexa"  # várias jogadas parecidas: erra mais
+    TACTICAL = "tática escondida"  # só um lance forte e não é óbvio: erra mais
+
+
+DIFFICULTY_FACTOR = {
+    Difficulty.OBVIOUS: 0.25,
+    Difficulty.NORMAL: 1.0,
+    Difficulty.COMPLEX: 1.4,
+    Difficulty.TACTICAL: 1.3,
+}
+
+
+def position_difficulty(board: chess.Board, scored: list[tuple[str, int]]) -> Difficulty:
+    """``scored``: (uci, valor para quem joga) das linhas do motor, a melhor primeiro ou não."""
+    if board.legal_moves.count() == 1 or len(scored) < 2:
+        return Difficulty.OBVIOUS if board.legal_moves.count() == 1 else Difficulty.NORMAL
+    ordered = sorted(scored, key=lambda x: -x[1])
+    best_uci, best = ordered[0]
+    gap = best - ordered[1][1]
+    best_move = chess.Move.from_uci(best_uci)
+    last = board.peek() if board.move_stack else None
+    recapture = False
+    if last is not None and board.is_capture(best_move) and best_move.to_square == last.to_square:
+        prev = board.copy()
+        prev.pop()
+        recapture = prev.is_capture(last)
+    if gap >= 150 and (recapture or board.is_check()):
+        return Difficulty.OBVIOUS
+    if gap >= 150:
+        return Difficulty.TACTICAL
+    close = sum(1 for _, v in ordered if best - v <= 40)
+    if close >= 4:
+        return Difficulty.COMPLEX
+    return Difficulty.NORMAL
+
+
+def time_pressure_factor(remaining_s: float | None) -> float:
+    """Relógio do laboratório: menos tempo, mais erros (só afeta a escolha, nunca atrasa)."""
+    if remaining_s is None:
+        return 1.0
+    if remaining_s < 15:
+        return 1.6
+    if remaining_s < 45:
+        return 1.25
+    return 1.0
+
+
+class HumanReplies(Protocol):
+    def human_replies(self, board: chess.Board) -> list[tuple[str, int, float]]:
+        """Seus lances já vistos nesta posição: (uci, vezes, perda média em cp)."""
+        ...
+
+
+def rival_bonus(board_after: chess.Board, rival: HumanReplies | None) -> float:
+    """Desconto para levar a partida a posições onde você costuma errar."""
+    if rival is None:
+        return 0.0
+    replies = rival.human_replies(board_after)
+    if not replies:
+        return 0.0
+    _uci, count, avg_loss = max(replies, key=lambda r: r[1])
+    return min(80.0, avg_loss) * min(1.0, count / 3.0) * 0.6
+
+
+def _personality_bonus(
+    board: chess.Board,
+    uci: str,
+    tags: set[Tag],
+    value: int,
+    wdl: tuple[float, float, float] | None,
+    pers: Personality,
+    known: dict[str, KnownMove],
+    rival: HumanReplies | None,
+) -> float:
+    bonus = sum(pers.tag_bonus.get(t, 0.0) for t in tags)
+    km = known.get(uci)
+    if km is not None:
+        bonus += pers.book_bonus
+        # só o lance que É o gambito (nome da posição resultante), não linhas que passam por ele
+        if pers.gambit_bonus and km.named is not None and "Gambit" in km.named.name:
+            bonus += pers.gambit_bonus
+    if wdl is not None:
+        _w, d, lo = wdl
+        bonus -= pers.safety_weight * lo
+        bonus += pers.chaos_weight * (1.0 - d)
+    if pers.trade_when_ahead and value >= 150 and Tag.TRADE in tags:
+        bonus += pers.trade_when_ahead
+    if pers.rival:
+        after = board.copy(stack=False)
+        after.push(chess.Move.from_uci(uci))
+        bonus += rival_bonus(after, rival)
+    return bonus
 
 
 def weigh_candidates(
@@ -163,10 +294,20 @@ def weigh_candidates(
     strength: StrengthLevel,
     book: MoveBook | None = None,
     style: PlayStyle = PlayStyle.BALANCED,
+    pers: Personality | None = None,
+    openings: OpeningBook | None = None,
+    rival: HumanReplies | None = None,
+    natural: bool = False,
+    remaining_s: float | None = None,
 ) -> list[Candidate]:
-    """Candidatos aceitos pelo nível com o peso de sorteio de cada um (vazio se não houver linha)."""
+    """Candidatos aceitos pelo nível com o peso de sorteio de cada um (vazio se não houver linha).
+
+    ``natural``: a temperatura varia com a dificuldade da posição (erra pouco em lances óbvios,
+    mais em posições complexas/táticas) e com o relógio (``remaining_s``).
+    """
     color = board.turn
     scored: list[tuple[str, int]] = []
+    wdls: dict[str, tuple[float, float, float] | None] = {}
     for line in analysis.lines:
         if not line.moves_uci:
             continue
@@ -176,19 +317,43 @@ def weigh_candidates(
         v = line_value(line, color)
         if v is not None:
             scored.append((uci, v))
+            if line.wdl is not None:
+                w, d, lo = (x / 1000.0 for x in line.wdl)
+                wdls[uci] = (w, d, lo) if color == chess.WHITE else (lo, d, w)
+            else:
+                wdls[uci] = None
     if not scored:
         return []
     best = max(v for _, v in scored)
-    pool = [(u, best - v) for u, v in scored if best - v <= strength.max_loss_cp]
+    known: dict[str, KnownMove] = {}
+    if openings is not None and pers is not None:
+        known = {k.move_uci: k for k in openings.known_moves(board)}
+    pool = [(u, v, best - v) for u, v in scored if best - v <= strength.max_loss_cp]
     stats = book.move_stats(board) if book is not None and strength.learning_bonus_cp > 0 else {}
+    temperature = strength.temperature_cp
+    if natural and temperature > 0:
+        temperature *= DIFFICULTY_FACTOR[position_difficulty(board, scored)] * time_pressure_factor(
+            remaining_s
+        )
     cands: list[Candidate] = []
-    for uci, loss in pool:
+    for uci, value, loss in pool:
         bonus = learned_bonus(stats.get(uci), strength.learning_bonus_cp)
-        if strength.temperature_cp <= 0:
+        if temperature <= 0:
             w = 1.0 if loss == 0 else 0.0
         else:
-            eff = max(0.0, loss - bonus - _style_bonus(board, uci, style))
-            w = math.exp(-eff / strength.temperature_cp)
+            extra = 0.0
+            if style != PlayStyle.BALANCED or pers is not None:
+                tags = set(move_tags(board, chess.Move.from_uci(uci)))
+                extra += _style_bonus(tags, style)
+                if pers is not None:
+                    extra += _personality_bonus(board, uci, tags, value, wdls.get(uci), pers, known, rival)
+                # bots fortes têm estilo, mas ele pesa menos que a avaliação; limite evita exageros
+                extra = max(-MAX_BONUS_CP, min(MAX_BONUS_CP, extra)) * min(
+                    1.0, strength.temperature_cp / 60.0
+                )
+            # sem corte em zero: um bônus maior que a perda continua aumentando a preferência
+            eff = loss - bonus - extra
+            w = math.exp(-eff / temperature)
         cands.append(Candidate(uci, loss, bonus, w))
     return cands
 
@@ -208,9 +373,10 @@ def choose_move(
     rng: random.Random,
     book: MoveBook | None = None,
     style: PlayStyle = PlayStyle.BALANCED,
+    **kw: Any,
 ) -> MoveChoice | None:
     """Escolhe o lance do nível a partir das linhas MultiPV (None se não houver linha legal)."""
-    cands = weigh_candidates(board, analysis, strength, book, style)
+    cands = weigh_candidates(board, analysis, strength, book, style, **kw)
     if not cands:
         return None
     total = sum(c.weight for c in cands)
@@ -234,7 +400,11 @@ def choose_move(
 
 
 class MovePolicy:
-    """Política de lance de um jogador do laboratório (nível + sorteio + livro aprendido)."""
+    """Política de lance de um jogador do laboratório (nível + sorteio + livro aprendido).
+
+    ``personality`` / ``openings`` / ``rival`` / ``natural`` deixam o jogo mais variado e humano;
+    ``clock`` (opcional) informa o tempo restante de quem joga (erros sob pressão de tempo).
+    """
 
     def __init__(
         self,
@@ -242,14 +412,52 @@ class MovePolicy:
         book: MoveBook | None = None,
         seed: int | None = None,
         style: PlayStyle = PlayStyle.BALANCED,
+        personality: Personality | None = None,
+        openings: OpeningBook | None = None,
+        rival: HumanReplies | None = None,
+        natural: bool = False,
+        clock: Callable[[chess.Color], float | None] | None = None,
     ) -> None:
         self.strength = strength
         self.book = book
         self.style = style
+        self.personality = personality
+        self.openings = openings
+        self.rival = rival
+        self.natural = natural
+        self.clock = clock
         self.rng = random.Random(seed)
         self.last_choice: MoveChoice | None = None
+        self.last_difficulty: Difficulty | None = None
+
+    @property
+    def label(self) -> str:
+        p = f" · {self.personality.label}" if self.personality is not None else ""
+        return f"{self.strength.label}{p}"
 
     def choose(self, board: chess.Board, analysis: EngineAnalysis) -> MoveChoice | None:
-        choice = choose_move(board, analysis, self.strength, self.rng, self.book, self.style)
+        remaining = self.clock(board.turn) if self.clock is not None else None
+        choice = choose_move(
+            board,
+            analysis,
+            self.strength,
+            self.rng,
+            self.book,
+            self.style,
+            pers=self.personality,
+            openings=self.openings,
+            rival=self.rival,
+            natural=self.natural,
+            remaining_s=remaining,
+        )
+        if self.natural:
+            scored = [
+                (ln.moves_uci[0], v)
+                for ln in analysis.lines
+                if ln.moves_uci
+                and (v := line_value(ln, board.turn)) is not None
+                and chess.Move.from_uci(ln.moves_uci[0]) in board.legal_moves
+            ]
+            self.last_difficulty = position_difficulty(board, scored)
         self.last_choice = choice
         return choice

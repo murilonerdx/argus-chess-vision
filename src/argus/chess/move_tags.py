@@ -44,9 +44,13 @@ class Tag(enum.StrEnum):
     PASSED_PAWN = "peão passado"
     QUIET = "lance tranquilo"
     BOOK = "jogada conhecida"  # segue uma linha nomeada do livro de aberturas
+    FORK = "garfo"  # a peça movida ataca duas peças valiosas (ou rei + peça)
+    PIN = "cravada"  # a peça movida crava uma peça adversária no rei
 
 
-AGGRESSIVE_TAGS = frozenset({Tag.MATE, Tag.CHECK, Tag.CAPTURE, Tag.SACRIFICE, Tag.KING_ATTACK, Tag.PROMOTION})
+AGGRESSIVE_TAGS = frozenset(
+    {Tag.MATE, Tag.CHECK, Tag.CAPTURE, Tag.SACRIFICE, Tag.KING_ATTACK, Tag.PROMOTION, Tag.FORK, Tag.PIN}
+)
 POSITIONAL_TAGS = frozenset({Tag.QUIET, Tag.DEVELOPMENT, Tag.CASTLE, Tag.PAWN_PUSH, Tag.PASSED_PAWN})
 
 
@@ -109,6 +113,30 @@ def move_tags(board: chess.Board, move: chess.Move) -> tuple[Tag, ...]:
         zone = chess.SquareSet(chess.BB_KING_ATTACKS[king]) | chess.SquareSet.from_square(king)
         if len(after.attacks(move.to_square) & zone) >= 2:
             tags.append(Tag.KING_ATTACK)
+    if moved_type != chess.KING and Tag.MATE not in tags:
+        # garfo: ataca ≥ 2 alvos que valem mais que a peça movida (ou o rei)
+        targets = 0
+        for sq in after.attacks(move.to_square):
+            victim = after.piece_at(sq)
+            if victim is None or victim.color == color:
+                continue
+            if victim.piece_type == chess.KING or PIECE_VALUE[victim.piece_type] > mv:
+                targets += 1
+            elif not after.is_attacked_by(not color, sq) and PIECE_VALUE[victim.piece_type] >= 3:
+                targets += 1  # peça indefesa também conta
+        if targets >= 2:
+            tags.append(Tag.FORK)
+        # cravada nova criada pela peça movida
+        for sq in chess.SquareSet(after.occupied_co[not color]):
+            if after.piece_type_at(sq) == chess.KING:
+                continue
+            if (
+                after.is_pinned(not color, sq)
+                and not board.is_pinned(not color, sq)
+                and move.to_square in after.pin(not color, sq)
+            ):
+                tags.append(Tag.PIN)
+                break
     back_rank = 0 if color == chess.WHITE else 7
     if (
         mover.piece_type in (chess.KNIGHT, chess.BISHOP)
