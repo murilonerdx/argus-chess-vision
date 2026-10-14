@@ -16,39 +16,41 @@ Estado detalhado (o que foi validado e o que não foi): [IMPLEMENTATION_STATUS.m
 
 ## Instalação no Windows 10/11 (x64)
 
-Pré-requisitos: Git e PowerShell. O resto o script instala.
+Pré-requisito: Git (ou baixe o ZIP do repositório). **Um único comando instala tudo:**
 
 ```powershell
 git clone https://github.com/murilonerdx/eyedrex.git
 cd eyedrex
-powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+install.cmd          # ou: powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Shortcut
 ```
 
-O `bootstrap.ps1` instala o [uv](https://docs.astral.sh/uv/), o Python 3.12, todas as
-dependências travadas em `uv.lock` (PySide6, ONNX Runtime, OpenCV, python-chess, MSS, DXcam…),
-verifica o SHA256 do modelo e mostra a saúde dos componentes.
+Depois é só **`run.cmd`** (ou o atalho na Área de Trabalho criado com `-Shortcut`).
 
-### Stockfish (necessário para recomendações e para o laboratório)
+O instalador baixa **tudo de uma vez** e guarda em `vendor\`:
 
-O Stockfish é um programa GPLv3 separado e **não** vem embutido. Escolha uma opção:
+| Item | Destino | Verificação |
+|---|---|---|
+| uv 0.11.32 | `vendor\tools\uv\` | SHA256 fixo |
+| Python 3.12 | `vendor\python\` | gerenciado pelo uv |
+| Todas as dependências (`uv.lock`: PySide6, ONNX Runtime, OpenCV, python-chess, MSS, DXcam, testes) | `.venv\` (cache em `vendor\uv-cache\`) | hashes do `uv.lock` |
+| Stockfish 17.1 oficial (testa AVX2 → SSE4.1 → x86-64 e fica com o que roda no seu CPU) | `engines\stockfish.exe` | SHA256 fixo |
+| Capturas de teste do fenshot | `tests\fixtures\external\` | commit fixo + SHA256 |
 
-1. **Automática (opt-in):**
-   `powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1 -InstallStockfish`
-   baixa o release oficial `sf_17.1` (AVX2) para `.\engines\` e imprime o SHA256 para você
-   conferir na [página de releases](https://github.com/official-stockfish/Stockfish/releases).
-   Se seu CPU não tiver AVX2, passe `-StockfishUrl` com o arquivo `x86-64-sse41-popcnt`.
-2. **Manual:** baixe em <https://stockfishchess.org/download/>, extraia e aponte o caminho na
-   página **Motor** do app (ou defina `ARGUS_STOCKFISH=C:\caminho\stockfish.exe`).
+* **Rodar de novo não baixa nada** que já esteja em `vendor\` com o hash certo (≈ 2 s).
+* **Sem internet / outro PC:** copie a pasta do projeto inteira (com `vendor\`, ~0,9 GB) e rode
+  `install.cmd -Offline` — reinstala tudo localmente.
+* Opções: `-SkipStockfish`, `-SkipFixtures`, `-WithPackaging` (PyInstaller), `-Shortcut`, `-Offline`.
+* Linux x86-64: `scripts/install.sh` (mesmas etapas, mesmo cache).
 
-O app procura, nesta ordem: caminho configurado → `ARGUS_STOCKFISH` → `engines\` (repositório ou
-pasta de dados) → `PATH` → `Program Files`. Sem Stockfish, o reconhecimento funciona e a Home
-indica o componente ausente.
+O Stockfish (GPLv3) é um programa separado, guardado em `engines\` com sua licença. O app procura,
+nesta ordem: caminho configurado na página **Motor** → `ARGUS_STOCKFISH` → `engines\` → `PATH` →
+`Program Files`.
 
 ## Executar
 
 ```powershell
-scripts\dev.ps1                 # ou: uv run argus
-scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório
+run.cmd                         # abre o app (sem janela de console)
+scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
 ```
 
 ### Fluxo de 60 segundos (laboratório)

@@ -18,6 +18,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | M4 Stockfish | ✅ | MultiPV, perfis, cancelamento < 1 s, watchdog, reinício após `SIGKILL`, descarte de posição obsoleta |
 | M5 laboratório/agente | ✅ | partidas completas via captura de tela real (MSS/Xvfb) e laço headless de 100 partidas — ver `docs/benchmarks.md` |
 | M6 treinamento | ⬜ (decisão) | não justificado pela evidência — `docs/training.md` |
+| Instalador completo com cache local (`install.cmd` / `scripts/install.ps1` / `scripts/install.sh`) | ✅ Linux (PowerShell 7.5.3 e bash) · 🟡 Windows (roda no CI `windows-latest` com PowerShell 5.1) | clone limpo: instalação completa em 36 s; 2ª execução 2 s sem downloads; `-Offline` com rede bloqueada reinstala em 5 s; 107 testes passando no ambiente instalado com Stockfish 17.1 |
 | M7 distribuição | 🟡 | `packaging/argus.spec` validado gerando build **Linux** onedir (377 MB; `ARGUS --smoke-test` encontrou modelo com SHA256 ok, ativos e Stockfish); `.exe` Windows via `scripts/package.ps1`/`build-windows.yml` **não gerado aqui** |
 
 ## Funcionalidades

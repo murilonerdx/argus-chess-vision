@@ -11,3 +11,4 @@ benchmark-results/
 tests/fixtures/external/
 engines/
 *.egg-info/
+vendor/

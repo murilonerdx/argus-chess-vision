@@ -27,12 +27,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync --python 3.12
-      - run: uv run mypy
-      - name: pytest (sem Stockfish: testes de motor são pulados)
-        env: { QT_QPA_PLATFORM: offscreen }
-        run: uv run pytest -ra -m "not slow"
+      - name: Instalador completo (Windows PowerShell 5.1, uv + Python + deps + Stockfish 17.1 + fixtures)
+        shell: powershell
+        run: .\scripts\install.ps1
+      - name: Reinstalação offline a partir de vendor\ (prova o cache)
+        shell: powershell
+        run: Remove-Item -Recurse -Force .venv; .\scripts\install.ps1 -Offline
+      - name: Testes (lint, tipos, pytest com Stockfish real)
+        shell: powershell
+        run: .\scripts\test.ps1
       - name: smoke da GUI
+        shell: powershell
         env: { QT_QPA_PLATFORM: offscreen }
-        run: uv run argus --smoke-test
+        run: .\.venv\Scripts\python.exe -m argus --smoke-test

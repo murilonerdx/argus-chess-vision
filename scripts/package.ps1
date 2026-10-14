@@ -1,9 +1,10 @@
-<#
+﻿<#
   Gera build Windows (PyInstaller, modo onedir para manter as DLLs Qt substituíveis — LGPL)
   e um arquivo SHA256SUMS. O Stockfish NÃO é embutido (ver THIRD_PARTY_NOTICES.md).
 #>
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot "_env.ps1")  # usa vendor\tools\uv e o cache local, se instalados
 uv sync --extra package
 uv run pyinstaller packaging\argus.spec --noconfirm --clean
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller falhou" }
