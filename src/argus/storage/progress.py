@@ -80,6 +80,18 @@ class Puzzle:
     source: str
     attempts: int
     solved: bool
+    theme: str = ""  # ex.: "garfo", "mate em 2", "final de torre" (vírgulas separam vários)
+    rating: float = 1500.0  # dificuldade (escala Elo do app)
+    solution: tuple[str, ...] = ()  # solução completa em UCI (lances alternados); vazio = 1 lance
+
+
+# Colunas acrescentadas depois da 1ª versão (migração simples, idempotente).
+_PUZZLE_MIGRATIONS = (
+    ("theme", "TEXT NOT NULL DEFAULT ''"),
+    ("rating", "REAL NOT NULL DEFAULT 1500"),
+    ("rd", "REAL NOT NULL DEFAULT 350"),
+    ("solution", "TEXT NOT NULL DEFAULT '[]'"),
+)
 
 
 class ProgressStore:
@@ -88,6 +100,10 @@ class ProgressStore:
         self._lock = threading.Lock()
         with self._connect() as con:
             con.executescript(_SCHEMA)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(puzzles)").fetchall()}
+            for name, decl in _PUZZLE_MIGRATIONS:
+                if name not in cols:
+                    con.execute(f"ALTER TABLE puzzles ADD COLUMN {name} {decl}")
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=5)
@@ -269,17 +285,52 @@ class ProgressStore:
                 added += cur.rowcount
         return added
 
-    def puzzles(self, only_unsolved: bool = False) -> list[Puzzle]:
-        q = "SELECT id, fen, best_uci, accepted, played_san, loss_cp, source, attempts, solved FROM puzzles"
+    def puzzles(
+        self, only_unsolved: bool = False, theme: str | None = None, source: str | None = None
+    ) -> list[Puzzle]:
+        q = (
+            "SELECT id, fen, best_uci, accepted, played_san, loss_cp, source, attempts, solved, theme, rating, "
+            "solution FROM puzzles"
+        )
+        where: list[str] = []
+        params: list[object] = []
         if only_unsolved:
-            q += " WHERE solved = 0"
+            where.append("solved = 0")
+        if theme:
+            where.append("(',' || theme || ',') LIKE ?")
+            params.append(f"%,{theme},%")
+        if source:
+            where.append("source = ?")
+            params.append(source)
+        if where:
+            q += " WHERE " + " AND ".join(where)
         q += " ORDER BY solved, loss_cp DESC, id"
         with self._lock, self._connect() as con:
-            rows = con.execute(q).fetchall()
+            rows = con.execute(q, params).fetchall()
         return [
-            Puzzle(r[0], r[1], r[2], tuple(json.loads(r[3])), r[4], int(r[5]), r[6], int(r[7]), bool(r[8]))
+            Puzzle(
+                r[0],
+                r[1],
+                r[2],
+                tuple(json.loads(r[3])),
+                r[4],
+                int(r[5]),
+                r[6],
+                int(r[7]),
+                bool(r[8]),
+                r[9] or "",
+                float(r[10]),
+                tuple(json.loads(r[11] or "[]")),
+            )
             for r in rows
         ]
+
+    def set_puzzle_rating(self, puzzle_id: int, rating: float, rd: float | None = None) -> None:
+        with self._lock, self._connect() as con:
+            if rd is None:
+                con.execute("UPDATE puzzles SET rating = ? WHERE id = ?", (rating, puzzle_id))
+            else:
+                con.execute("UPDATE puzzles SET rating = ?, rd = ? WHERE id = ?", (rating, rd, puzzle_id))
 
     def attempt_puzzle(self, puzzle_id: int, move_uci: str) -> bool:
         with self._lock, self._connect() as con:
@@ -294,13 +345,35 @@ class ProgressStore:
         return ok
 
     def add_puzzle(
-        self, fen: str, best_uci: str, accepted: list[str], played_san: str, loss_cp: int, source: str
+        self,
+        fen: str,
+        best_uci: str,
+        accepted: list[str],
+        played_san: str,
+        loss_cp: int,
+        source: str,
+        theme: str = "",
+        rating: float = 1500.0,
+        solution: list[str] | None = None,
     ) -> bool:
+        """Exercício novo (ignorado se a mesma posição já existir). ``solution``: lances alternados
+        (solução do jogador, resposta, …); vazio = exercício de um lance (``accepted``)."""
         with self._lock, self._connect() as con:
             cur = con.execute(
-                "INSERT OR IGNORE INTO puzzles (created, fen, best_uci, accepted, played_san, loss_cp, source) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (time.time(), fen, best_uci, json.dumps(accepted), played_san, loss_cp, source),
+                "INSERT OR IGNORE INTO puzzles (created, fen, best_uci, accepted, played_san, loss_cp, source, "
+                "theme, rating, solution) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    time.time(),
+                    fen,
+                    best_uci,
+                    json.dumps(accepted),
+                    played_san,
+                    loss_cp,
+                    source,
+                    theme,
+                    rating,
+                    json.dumps(solution or []),
+                ),
             )
             return cur.rowcount == 1
 
