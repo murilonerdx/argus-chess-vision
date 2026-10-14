@@ -19,6 +19,10 @@ imitação de tempo de reflexão, nem ajuste contra métricas usadas por sistema
 (concordância com motor, padrões de tempo, dados comportamentais). Pedidos nesse sentido —
 inclusive clicar sozinho na tela de outro jogo ou site — foram recusados por projeto.
 
+As personalidades, o "jogo natural", o Maia, o relógio e o nivelamento (ADR 0010) também são só do
+laboratório e do treino. Com relógio, os bots usam tempo de BUSCA real do motor (mais tempo = busca
+mais funda); não existe espera artificial nem imitação de ritmo humano.
+
 Para um bot no **seu próprio jogo**, o caminho é integrar pelo protocolo dele (API, socket, UCI),
 com o bot identificado como bot — não por cliques na tela.
 

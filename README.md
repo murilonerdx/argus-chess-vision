@@ -39,7 +39,9 @@ O instalador baixa **tudo de uma vez** e guarda em `vendor\`:
 * **Rodar de novo não baixa nada** que já esteja em `vendor\` com o hash certo (≈ 2 s).
 * **Sem internet / outro PC:** copie a pasta do projeto inteira (com `vendor\`, ~0,9 GB) e rode
   `install.cmd -Offline` — reinstala tudo localmente.
-* Opções: `-SkipStockfish`, `-SkipFixtures`, `-WithPackaging` (PyInstaller), `-Shortcut`, `-Offline`.
+* Opções: `-SkipStockfish`, `-SkipFixtures`, `-WithPackaging` (PyInstaller), `-Shortcut`, `-Offline`,
+  `-WithMaia` (lc0 v0.31.2 oficial + redes Maia 1100/1500/1900, SHA256 fixo; no Linux,
+  `scripts/install.sh --with-maia` compila o lc0 da tag oficial).
 * Linux x86-64: `scripts/install.sh` (mesmas etapas, mesmo cache).
 
 O Stockfish (GPLv3) é um programa separado, guardado em `engines\` com sua licença. O app procura,
@@ -84,6 +86,27 @@ scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
 
 Só no Laboratório: nada disso joga em telas de outros jogos/sites (ver
 [docs/security_and_fair_play.md](docs/security_and_fair_play.md)).
+
+### Jogar, treinar e se divertir
+
+* **Força 0–100** (ou os presets) para o agente e para o adversário, **Maia 1100/1500/1900** (rede
+  que joga como pessoas daquele rating, opcional: `install.cmd -WithMaia`) e **7 personalidades**:
+  Equilibrado, Atacante, Muralha, Gambiteiro, Caótico, Posicional e **Rival** (estuda os SEUS lances e
+  procura as posições onde você costuma errar).
+* **Jogo natural**: erra pouco em lances óbvios (recapturas) e mais em posições complexas, táticas ou
+  com pouco tempo. **Nivelamento automático**: a força se ajusta depois de cada partida para o placar
+  ficar perto de 50%.
+* **Relógio** (1+0, 3+2, 5+0, 10+5) com queda de bandeira; **início com vantagem** (o agente joga sem
+  dama/torre/cavalo) ou **Chess960** (sem roque).
+* **Ao vivo**: narração em português ("Garfo de cavalo!", "Peão passado avançando!"), resumo no fim
+  com precisão de cada lado, momento decisivo e melhor momento; peças animadas e sons (Windows).
+* **Jogar & Treinar**: torneio entre personalidades e Maia com classificação; seu **rating local**
+  com gráfico; **conquistas**; **treino dos seus erros** (cada erro seu no Monitor ou no Laboratório
+  vira um exercício).
+* **Planejador**: **Adivinhe o lance** (3 pontos se for o melhor, 1 se estiver no top 3), **Desafio do
+  plano** (o bot procura onde quebrar o seu plano) e "Humanos ~1500 jogam aqui" (Maia).
+
+Medições: [docs/benchmarks/bots/ladder.md](docs/benchmarks/bots/ladder.md).
 
 ### Modo treinador: escolha sua cor e receba o lance a cada jogada
 

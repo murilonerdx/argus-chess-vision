@@ -42,6 +42,9 @@ distribuição pública.**
 | `models/fenshot/chess-tiles-v2.onnx` (SHA256 `883f6a8e…248d`) | [scoriiu/fenshot @204f4ae](https://github.com/scoriiu/fenshot/tree/204f4ae8603530b1c32eaafdf77f4af20a8a9af9) | MIT (© 2026 SORTINO LABS S.R.L.) | Segundo o README upstream, o corpus de treino incluiu temas de terceiros apenas como entrada; somente os pesos são redistribuídos. Cópia da licença em `models/fenshot/LICENSE`. |
 | `tests/fixtures/fenshot_golden/*` | fenshot (derivado de Elucidation/tensorflow_chessbot, MIT) | MIT | Goldens de paridade do pré-processamento. |
 | `assets/pieces/cburnett/*.svg` | Colin M.L. Burnett, via lichess-org/lila (cópia do fenshot) | Multi-licença GPL/BSD/GFDL — usamos sob a opção BSD com atribuição | Atribuição: "Chess pieces by Colin M.L. Burnett". |
+| lc0 v0.31.2 (opcional, `engines/lc0/`) | [LeelaChessZero/lc0](https://github.com/LeelaChessZero/lc0) — binário oficial (Windows, com `dnnl.dll`/mimalloc) ou compilado da tag | GPL-3.0 (oneDNN: Apache-2.0; mimalloc: MIT) | Processo separado, baixado só com `-WithMaia`; não é distribuído com o app. |
+| Redes Maia 1100/1500/1900 (opcional, `engines/maia/`) | [CSSLab/maia-chess v1.0](https://github.com/CSSLab/maia-chess) | GPL-3.0 | Baixadas com SHA256 fixo só com `-WithMaia`. |
+| Eigen 3.4.0 (só para compilar o lc0 no Linux) | gitlab.com/libeigen/eigen | MPL-2.0 | Não é distribuído. |
 | `assets/openings/*.tsv` | lichess-org/chess-openings @a6189a3 | domínio público / CC0 1.0 | Nomes e lances de 3.865 aberturas (ECO); ver `assets/openings/README.md`. |
 | Ícones em `src/argus/ui/icons.py` | Desenhados para este projeto | MIT | — |
 
