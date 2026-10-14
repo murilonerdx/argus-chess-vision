@@ -51,7 +51,10 @@ class Settings:
     sandbox_theme: str = "brown"
     sandbox_agent_color: str = "white"
     sandbox_opponent_time_s: float = 0.05
-    sandbox_opponent_skill: int = 5
+    sandbox_opponent_skill: int = 5  # usado só com o nível "Stockfish (Skill Level)"
+    sandbox_agent_level: str = "super"  # argus.chess.strength.LEVELS
+    sandbox_opponent_level: str = "convencional"  # LEVELS ou "skill" (Skill Level nativo)
+    sandbox_learning: bool = True
     last_region: RegionProfile | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

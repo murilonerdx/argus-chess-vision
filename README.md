@@ -64,6 +64,23 @@ scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
 5. **PARAR** (botão vermelho sempre visível, **F12**, `Ctrl+Shift+X`, ou o atalho global
    opcional) interrompe captura, análise e autoplay imediatamente e devolve o tabuleiro a você.
 
+### Níveis do agente e aprendizado (Laboratório)
+
+* **Nível do agente** e **Nível do adversário**: *Iniciante*, *Convencional*, *Forte* e
+  *Super inteligente* (sempre o melhor lance). Os níveis sorteiam entre as melhores linhas do
+  Stockfish com teto de perda por lance — perdem e ganham partidas de verdade. O adversário também
+  pode usar o *Skill Level* nativo do Stockfish (0–20).
+* **Aprender com as partidas do laboratório**: cada partida guarda (SQLite local) o resultado de
+  cada lance das aberturas jogadas; nas próximas, entre os lances aceitáveis do nível, o agente
+  prefere os que levaram a vitórias e evita os que perderam. Não vale para o Super inteligente.
+* **Desempenho por nível**: placar V/E/D, % de pontos e perda média por lance para cada par de
+  níveis; botão para limpar.
+* Medir os níveis entre si: `uv run python scripts/strength_ladder.py --games 10`
+  (resultado em [docs/benchmarks/strength/ladder.md](docs/benchmarks/strength/ladder.md)).
+
+Só no Laboratório: nada disso joga em telas de outros jogos/sites (ver
+[docs/security_and_fair_play.md](docs/security_and_fair_play.md)).
+
 ### Modo treinador: escolha sua cor e receba o lance a cada jogada
 
 1. **Monitor → "Eu jogo de: Brancas/Pretas"** (deixe marcado "Minha cor está embaixo na tela").

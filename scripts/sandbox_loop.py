@@ -19,6 +19,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--games", type=int, default=100)
     ap.add_argument("--out", default="benchmark-results/sandbox-loop")
+    ap.add_argument("--agent-level", default=None, help="iniciante|convencional|forte|super")
+    ap.add_argument("--opponent-level", default=None, help="idem; padrão: Skill Level 3 do Stockfish")
+    ap.add_argument("--learn", action="store_true", help="registrar e usar o aprendizado local")
     args = ap.parse_args()
     from PySide6.QtGui import QGuiApplication
 
@@ -31,7 +34,18 @@ def main() -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    rep = run_sandbox_games(args.games, game_timeout_s=300)
+    learning = None
+    if args.learn:
+        from argus.storage.learning import LearningStore
+
+        learning = LearningStore()
+    rep = run_sandbox_games(
+        args.games,
+        game_timeout_s=300,
+        agent_level=args.agent_level,
+        opponent_level=args.opponent_level,
+        learning=learning,
+    )
     games = [g.__dict__ for g in rep.games]
     summary = {
         "environment": environment_info(),
@@ -56,9 +70,17 @@ def main() -> int:
         "decision_ms": summarize(rep.decision_ms),
         "recognition_ms": summarize(rep.recognition_ms),
         "wall_clock_s": round(time.time() - t0, 1),
+        "agent_level": args.agent_level or "melhor linha (super)",
+        "opponent_level": args.opponent_level or "Stockfish Skill Level 3",
+        "learning": args.learn,
+        "agent_acpl_mean": (
+            round(sum(a) / len(a), 1)
+            if (a := [g.agent_acpl for g in rep.games if g.agent_acpl is not None])
+            else None
+        ),
         "method": "agente observa pixels renderizados (CallableCapture 30 FPS, 2 frames estáveis), CNN ONNX, "
-        "reconciliação legal, Stockfish 50 ms/lance MultiPV 1, cliques sintéticos no modelo do laboratório; "
-        "adversário Stockfish skill 3 / 20 ms; cores alternadas; limite 160 meios-lances (=partida 'completed' por limite)",
+        "reconciliação legal, Stockfish 50 ms/lance (MultiPV do nível), cliques sintéticos no modelo do "
+        "laboratório; adversário 20 ms/lance; cores alternadas; limite 160 meios-lances (=partida 'completed' por limite)",
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (out / "games.json").write_text(json.dumps(games, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -14,6 +14,7 @@ cancela a análise e encerra a captura sem esperar o fim do trabalho em andament
 
 from __future__ import annotations
 
+import dataclasses
 import enum
 import logging
 import queue
@@ -32,6 +33,7 @@ from argus.chess.coach import MoveReview, review_move
 from argus.chess.fen import START_PLACEMENT, FenMetadata
 from argus.chess.game_tracker import GameTracker, SyncStatus, TrackerEvent
 from argus.chess.stockfish_client import AnalysisService, StockfishClient
+from argus.chess.strength import MovePolicy
 from argus.domain.types import (
     AppState,
     BoardCorners,
@@ -68,6 +70,9 @@ class ControllerConfig:
     orientation_lock_confidence: float = 0.75
     preview_every_n: int = 1
     record_dir: Path | None = None  # gravação opt-in de frames estáveis
+    # Nível de força do agente no LABORATÓRIO (None = sempre a melhor linha). Só é usado no
+    # modo SANDBOX_AUTOPLAY; a observação/treinador sempre mostra a melhor linha.
+    move_policy: MovePolicy | None = None
 
 
 @dataclass
@@ -166,7 +171,19 @@ class SessionController:
     def set_profile(self, profile: AnalysisProfile) -> None:
         self.config.profile = profile
         if self._analysis_service is not None:
-            self._analysis_service.profile = profile
+            self._analysis_service.profile = self._effective_profile()
+
+    def _effective_profile(self) -> AnalysisProfile:
+        """Perfil do motor; no laboratório garante as linhas MultiPV que o nível precisa."""
+        p = self.config.profile
+        policy = self.config.move_policy
+        if (
+            self.mode == SessionMode.SANDBOX_AUTOPLAY
+            and policy is not None
+            and policy.strength.multipv > p.multipv
+        ):
+            p = dataclasses.replace(p, multipv=policy.strength.multipv)
+        return p
 
     def start(
         self,
@@ -203,7 +220,9 @@ class SessionController:
         if self.sm.state == AppState.STOPPED:
             self.sm.to(AppState.IDLE, "reinício")
         if self.engine is not None:
-            self._analysis_service = AnalysisService(self.engine, self._on_engine_result, self.config.profile)
+            self._analysis_service = AnalysisService(
+                self.engine, self._on_engine_result, self._effective_profile()
+            )
             self._analysis_service.start()
         self._arm_executor(mode == SessionMode.SANDBOX_AUTOPLAY)
         capture.start()
@@ -627,6 +646,13 @@ class SessionController:
             return
         obs = self._last_obs
         move = chess.Move.from_uci(analysis.best_move_uci or "0000")
+        policy = self.config.move_policy
+        board = self.tracker.board
+        if policy is not None and board is not None:
+            choice = policy.choose(board, analysis)
+            if choice is not None:
+                move = choice.move
+                self.events.on_message("info", f"Agente ({policy.strength.label}): {choice.describe(board)}")
         request = ExecutionRequest(
             move=move,
             position_id=current.position_id,

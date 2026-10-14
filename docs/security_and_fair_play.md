@@ -12,6 +12,16 @@
 * Para bots no Lichess, o caminho correto é a **Bot API** com conta de bot — nunca cliques na GUI.
   Isso não está implementado neste MVP.
 
+**Níveis de força e aprendizado** (Iniciante, Convencional, Forte, Super inteligente) existem só
+no Laboratório, para o agente e o adversário do próprio app (ADR 0007). Eles escolhem entre as
+linhas do Stockfish com uma regra de sorteio publicada no código; não há atraso artificial,
+imitação de tempo de reflexão, nem ajuste contra métricas usadas por sistemas de detecção
+(concordância com motor, padrões de tempo, dados comportamentais). Pedidos nesse sentido —
+inclusive clicar sozinho na tela de outro jogo ou site — foram recusados por projeto.
+
+Para um bot no **seu próprio jogo**, o caminho é integrar pelo protocolo dele (API, socket, UCI),
+com o bot identificado como bot — não por cliques na tela.
+
 O modo **Monitor** apenas observa e analisa. Use-o em: análise de imagens/PGN, partidas já
 finalizadas, seus próprios tabuleiros de treino e jogos locais contra motores. Usá-lo para obter
 ajuda durante partidas valendo contra humanos viola as regras das plataformas e o espírito do jogo.

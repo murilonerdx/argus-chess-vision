@@ -20,6 +20,7 @@ import numpy as np
 from argus.capture.replay_provider import CallableCapture
 from argus.chess.analysis import AnalysisProfile
 from argus.chess.stockfish_client import EngineOptions, StockfishClient
+from argus.chess.strength import MovePolicy, level
 from argus.domain.types import AppState, Orientation
 from argus.execution.local_sandbox import HeadlessSandboxTarget, LocalSandboxExecutor
 from argus.orchestrator.controller import ControllerConfig, SessionController, SessionMode
@@ -27,6 +28,7 @@ from argus.orchestrator.event_bus import ControllerListener
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.opponent import StockfishOpponent
 from argus.sandbox.render import render_board_rgb
+from argus.storage.learning import LearningStore, agent_acpl
 from argus.vision.onnx_classifier import OnnxTileClassifier
 from argus.vision.recognizer import BoardRecognizer
 
@@ -44,6 +46,7 @@ class GameReport:
     pgn: str
     completed: bool
     reason: str = ""
+    agent_acpl: float | None = None
 
 
 @dataclass
@@ -82,8 +85,17 @@ def run_sandbox_games(
     game_timeout_s: float = 240.0,
     fps: float = 30.0,
     stable_frames: int = 2,
+    agent_level: str | None = None,
+    opponent_level: str | None = None,
+    learning: LearningStore | None = None,
+    seed: int | None = None,
 ) -> RunReport:
-    """Requer ``QGuiApplication`` (ou ``QApplication``) já criado (renderização SVG)."""
+    """Requer ``QGuiApplication`` (ou ``QApplication``) já criado (renderização SVG).
+
+    ``agent_level``/``opponent_level``: níveis de ``argus.chess.strength`` (None = agente na melhor
+    linha e adversário com ``opponent_skill``). ``learning``: registra cada partida e usa o
+    histórico nas escolhas do agente.
+    """
     report = RunReport()
     game = SandboxGame(chess.WHITE)
     model = SandboxBoardModel(game)
@@ -107,10 +119,19 @@ def run_sandbox_games(
 
     recognizer = BoardRecognizer(OnnxTileClassifier())
     engine = StockfishClient(options=EngineOptions(threads=1, hash_mb=32))
-    opponent = StockfishOpponent(game, time_s=opponent_time_s, skill=opponent_skill)
+    opponent = StockfishOpponent(
+        game,
+        time_s=opponent_time_s,
+        skill=opponent_skill,
+        strength=level(opponent_level) if opponent_level else None,
+        seed=None if seed is None else seed + 1,
+    )
     target = HeadlessSandboxTarget(model)
     executor = LocalSandboxExecutor(target)
-    cfg = ControllerConfig(stable_frames=stable_frames, profile=AnalysisProfile("bench", agent_time_s, 1))
+    policy = MovePolicy(level(agent_level), learning, seed) if agent_level else None
+    cfg = ControllerConfig(
+        stable_frames=stable_frames, profile=AnalysisProfile("bench", agent_time_s, 1), move_policy=policy
+    )
     collector = _Collector()
     opponent.start()
     try:
@@ -161,6 +182,11 @@ def run_sandbox_games(
             pgn_game.headers["White"] = "ARGUS" if agent == chess.WHITE else "Stockfish-sandbox"
             pgn_game.headers["Black"] = "ARGUS" if agent == chess.BLACK else "Stockfish-sandbox"
             result = board.result(claim_draw=True)
+            acpl = agent_acpl(controller.reviews, agent)
+            if learning is not None and game.is_over:
+                learning.record_game(
+                    board, agent, agent_level or "super", opponent_level or f"skill {opponent_skill}", acpl
+                )
             report.games.append(
                 GameReport(
                     index=i,
@@ -174,6 +200,7 @@ def run_sandbox_games(
                     pgn=str(pgn_game),
                     completed=game.is_over or reason.startswith("limite"),
                     reason=reason,
+                    agent_acpl=acpl,
                 )
             )
         report.rejected_actions = game.stats.rejected_actions

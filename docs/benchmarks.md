@@ -100,3 +100,24 @@ um pouco os tempos. A rodada isolada de 4 partidas (`latest/report.json`) deu de
   - partida de 65 meios-lances;
   - janela movida no 7º meio-lance, a região acompanhou e a grade recalibrou;
   - 0 ações rejeitadas.
+
+## Níveis do laboratório (round-robin motor × motor)
+
+`uv run python scripts/strength_ladder.py --games 10 --time 0.05` — Stockfish 16, 1 thread, sem
+visão (mede só a política de níveis; ADR 0007). Resultado completo em
+[benchmarks/strength/ladder.md](benchmarks/strength/ladder.md).
+
+| Nível | Pontuação (30 partidas) | Perda média por lance* |
+|---|---|---|
+| Iniciante | 0% | 43,8 cp |
+| Convencional | 35% | 20,4 cp |
+| Forte | 70% | 5,1 cp |
+| Super inteligente | 95% | 0 |
+
+\* em relação à melhor linha MultiPV que o próprio jogador viu (0,05 s); não é a perda medida por
+uma análise independente mais profunda e **não é Elo**.
+
+Leitura honesta: a ordem é estrita, mas a distância entre níveis vizinhos é grande (o nível de
+cima venceu 9,5–10 de 10). Para partidas equilibradas — ganhar umas, perder outras — use o
+**mesmo nível** para agente e adversário ou combine o agente com o *Skill Level* do Stockfish.
+

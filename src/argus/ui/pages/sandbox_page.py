@@ -16,6 +16,7 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
 from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -36,6 +38,7 @@ from PySide6.QtWidgets import (
 from argus.capture.factory import start_with_fallback
 from argus.capture.monitors import list_monitors
 from argus.capture.replay_provider import CallableCapture
+from argus.chess.strength import LEVELS, MovePolicy, level
 from argus.domain.types import Orientation, Region
 from argus.execution.coordinate_transform import build_mapping
 from argus.execution.local_sandbox import LocalSandboxExecutor
@@ -43,6 +46,7 @@ from argus.orchestrator.controller import SessionMode
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.opponent import StockfishOpponent
 from argus.sandbox.render import THEMES, render_board_rgb
+from argus.storage.learning import LearningStore, agent_acpl
 from argus.ui.components.chess_board_widget import ChessBoardWidget
 from argus.ui.components.common import StartStopControl, StatusChip
 from argus.ui.sandbox_target import QtSandboxTarget
@@ -50,6 +54,13 @@ from argus.ui.session_manager import SessionManager
 
 log = logging.getLogger(__name__)
 CAPTURE_MARGIN = 16
+SKILL_KEY = "skill"  # adversário com o Skill Level nativo do Stockfish
+
+
+def _level_label(key: str) -> str:
+    if key in LEVELS:
+        return LEVELS[key].label
+    return {SKILL_KEY: "Stockfish (Skill Level)", "humano": "Humano"}.get(key, key)
 
 
 class SandboxPage(QWidget):
@@ -62,6 +73,13 @@ class SandboxPage(QWidget):
         self.model = SandboxBoardModel(self.game)
         self.opponent: StockfishOpponent | None = None
         self.agent_running = False
+        self._run_levels: tuple[str, str] = ("super", "convencional")
+        self._finished: list[tuple[chess.Board, chess.Color]] = []
+        try:
+            self.learning: LearningStore | None = LearningStore()
+        except Exception:
+            log.exception("Aprendizado do laboratório indisponível (SQLite)")
+            self.learning = None
         root = QHBoxLayout(self)
 
         left = QVBoxLayout()
@@ -89,6 +107,7 @@ class SandboxPage(QWidget):
         side = QVBoxLayout()
         game_box = QGroupBox("Partida")
         gf = QFormLayout(game_box)
+        self._game_form = gf
         self.color = QComboBox()
         self.color.addItems(["Brancas", "Pretas"])
         self.color.setCurrentIndex(0 if agent_color == chess.WHITE else 1)
@@ -96,10 +115,18 @@ class SandboxPage(QWidget):
         self.opp_kind = QComboBox()
         self.opp_kind.addItems(["Stockfish", "Humano (você)"])
         gf.addRow("Adversário", self.opp_kind)
+        self.opp_level = QComboBox()
+        for key, lv in LEVELS.items():
+            self.opp_level.addItem(lv.label, key)
+        self.opp_level.addItem(_level_label(SKILL_KEY), SKILL_KEY)
+        idx = self.opp_level.findData(self.settings.sandbox_opponent_level)
+        self.opp_level.setCurrentIndex(max(0, idx))
+        self.opp_level.currentIndexChanged.connect(self._levels_changed)
+        gf.addRow("Nível do adversário", self.opp_level)
         self.skill = QSpinBox()
         self.skill.setRange(0, 20)
         self.skill.setValue(self.settings.sandbox_opponent_skill)
-        gf.addRow("Nível do adversário", self.skill)
+        gf.addRow("Skill Level (0–20)", self.skill)
         self.opp_time = QDoubleSpinBox()
         self.opp_time.setRange(0.01, 5.0)
         self.opp_time.setSingleStep(0.05)
@@ -122,6 +149,27 @@ class SandboxPage(QWidget):
             ["Captura de tela desta região (DXcam/MSS)", "Renderização interna (sem captura de tela)"]
         )
         af.addRow("Observação", self.source)
+        self.agent_level = QComboBox()
+        for key, lv in LEVELS.items():
+            self.agent_level.addItem(lv.label, key)
+        idx = self.agent_level.findData(self.settings.sandbox_agent_level)
+        self.agent_level.setCurrentIndex(max(0, idx))
+        self.agent_level.currentIndexChanged.connect(self._levels_changed)
+        af.addRow("Nível do agente", self.agent_level)
+        self.level_desc = QLabel("")
+        self.level_desc.setObjectName("Muted")
+        self.level_desc.setWordWrap(True)
+        self.level_desc.setFixedHeight(36)
+        af.addRow(self.level_desc)
+        self.learn = QCheckBox("Aprender com as partidas do laboratório")
+        self.learn.setToolTip(
+            "Guarda localmente o resultado de cada lance das aberturas jogadas aqui e favorece, entre os "
+            "lances aceitáveis do nível, os que levaram a vitórias. Não vale para o Super inteligente."
+        )
+        self.learn.setChecked(self.settings.sandbox_learning)
+        self.learn.setEnabled(self.learning is not None)
+        self.learn.toggled.connect(self._levels_changed)
+        af.addRow(self.learn)
         self.agent_controls = StartStopControl(start_text="Ativar agente")
         self.agent_controls.startRequested.connect(self.start_agent)
         self.agent_controls.pauseRequested.connect(sessions.pause)
@@ -142,6 +190,18 @@ class SandboxPage(QWidget):
         self.stats.setObjectName("Mono")
         sl.addWidget(self.stats)
         side.addWidget(stats_box)
+
+        perf_box = QGroupBox("Desempenho por nível · aprendizado")
+        pl = QVBoxLayout(perf_box)
+        self.perf = QLabel("")
+        self.perf.setObjectName("Mono")
+        self.perf.setWordWrap(True)
+        pl.addWidget(self.perf)
+        clear_btn = QPushButton("Limpar aprendizado e placar")
+        clear_btn.clicked.connect(self._clear_learning)
+        clear_btn.setEnabled(self.learning is not None)
+        pl.addWidget(clear_btn)
+        side.addWidget(perf_box)
 
         hist_box = QGroupBox("Partidas concluídas · replay")
         hl = QVBoxLayout(hist_box)
@@ -168,6 +228,7 @@ class SandboxPage(QWidget):
         root.addWidget(side_scroll, 2)
 
         self.game.add_listener(self._game_changed_threadsafe)
+        self.game.add_finish_listener(self._game_finished_threadsafe)
         self._dirty = False
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -175,13 +236,84 @@ class SandboxPage(QWidget):
         sessions.bridge.state.connect(lambda _o, n, r: self.chip.set_state(n, r))
         sessions.bridge.message.connect(self._on_message)
         sessions.runningChanged.connect(self._on_running)
+        self._levels_changed()
+        self._refresh_perf()
         self._refresh()
 
     # ------------------------------------------------------------- partida
     def _game_changed_threadsafe(self) -> None:
         self._dirty = True  # lido pelo timer na thread da UI
 
+    def _game_finished_threadsafe(self, board: chess.Board, agent_color: chess.Color) -> None:
+        if self.agent_running:  # só partidas em que o agente jogou entram no placar/aprendizado
+            self._finished.append((board, agent_color))
+
+    def _record_finished(self) -> None:
+        while self._finished:
+            board, agent_color = self._finished.pop(0)
+            if self.learning is None:
+                continue
+            ctrl = self.sessions.controller
+            try:
+                acpl = agent_acpl(dict(ctrl.reviews), agent_color) if ctrl is not None else None
+            except RuntimeError:  # dicionário mudou durante a cópia (thread do orquestrador)
+                acpl = None
+            agent_key, opp_key = self._run_levels
+            try:
+                self.learning.record_game(
+                    board, agent_color, agent_key, opp_key, acpl, learn=self.learn.isChecked()
+                )
+            except Exception:
+                log.exception("Falha ao registrar partida do laboratório")
+        self._refresh_perf()
+
+    def _levels_changed(self, *_: object) -> None:
+        akey = str(self.agent_level.currentData())
+        okey = str(self.opp_level.currentData())
+        self.skill.setEnabled(okey == SKILL_KEY and not self.agent_running)
+        self._game_form.setRowVisible(self.skill, okey == SKILL_KEY)
+        text = level(akey).description
+        if akey != "super" and self.learn.isChecked():
+            text += " Usa o histórico aprendido."
+        self.level_desc.setText(text)
+        self.settings.sandbox_agent_level = akey
+        self.settings.sandbox_opponent_level = okey
+        self.settings.sandbox_learning = self.learn.isChecked()
+
+    def _refresh_perf(self) -> None:
+        if self.learning is None:
+            self.perf.setText("Aprendizado indisponível (SQLite).")
+            return
+        try:
+            records = self.learning.level_records()
+            games, moves = self.learning.counts()
+        except Exception as exc:
+            self.perf.setText(f"Falha ao ler o histórico: {exc}")
+            return
+        lines = [f"{games} partidas registradas · {moves} lances aprendidos"]
+        for r in records[:8]:
+            acpl = f" · perda média {r.avg_acpl / 100:.2f}" if r.avg_acpl is not None else ""
+            lines.append(
+                f"{_level_label(r.agent_level)} × {_level_label(r.opponent_level)}: {r.games} partidas\n"
+                f"  V {r.wins} · E {r.draws} · D {r.losses} ({r.score_pct:.0f}%){acpl}"
+            )
+        if not records:
+            lines.append("Ative o agente para começar a medir (Nova partida automática a cada fim).")
+        self.perf.setText("\n".join(lines))
+
+    def _clear_learning(self) -> None:
+        if self.learning is None:
+            return
+        ans = QMessageBox.question(
+            self, "Limpar aprendizado", "Apagar o placar por nível e todos os lances aprendidos?"
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.learning.clear()
+            self._refresh_perf()
+
     def _poll(self) -> None:
+        if self._finished:
+            self._record_finished()
         if self._dirty:
             self._dirty = False
             self._refresh()
@@ -280,7 +412,14 @@ class SandboxPage(QWidget):
                     render, (size + 2 * margin, size + 2 * margin), self.settings.target_fps
                 )
                 src = "renderização interna do laboratório"
-            self.sessions.start(capture, SessionMode.SANDBOX_AUTOPLAY, src, executor, agent)
+            akey = str(self.agent_level.currentData())
+            okey = "humano" if self.opp_kind.currentIndex() != 0 else str(self.opp_level.currentData())
+            self._run_levels = (akey, okey)
+            book = self.learning if self.learn.isChecked() else None
+            policy = MovePolicy(level(akey), book)
+            self.sessions.start(
+                capture, SessionMode.SANDBOX_AUTOPLAY, src, executor, agent, move_policy=policy
+            )
         except Exception as exc:
             log.exception("Falha ao iniciar agente")
             self.agent_running = False
@@ -289,6 +428,8 @@ class SandboxPage(QWidget):
             self.agent_msg.setText(f"Não foi possível iniciar: {exc}")
             return
         self.agent_controls.set_running(True, False)
+        for w in (self.agent_level, self.opp_level, self.skill, self.learn):
+            w.setEnabled(False)  # o nível vale para a sessão inteira; mude com o agente parado
         self.board.window().installEventFilter(self)
         self._start_opponent()
         self.agent_msg.setText(f"Observando via {src}. Mantenha o tabuleiro visível e a janela parada.")
@@ -300,11 +441,15 @@ class SandboxPage(QWidget):
         try:
             from argus.chess.stockfish_client import EngineOptions, StockfishClient
 
+            okey = str(self.opp_level.currentData())
+            strength = LEVELS.get(okey)
             client = StockfishClient(
                 self.settings.stockfish_path or None,
-                EngineOptions(threads=1, hash_mb=16, skill_level=self.skill.value()),
+                EngineOptions(threads=1, hash_mb=16, skill_level=None if strength else self.skill.value()),
             )
-            self.opponent = StockfishOpponent(self.game, client, time_s=self.opp_time.value())
+            self.opponent = StockfishOpponent(
+                self.game, client, time_s=self.opp_time.value(), strength=strength
+            )
             self.opponent.start()
         except Exception as exc:
             self.agent_msg.setText(f"Adversário Stockfish indisponível ({exc}); jogue você pelo outro lado.")
@@ -366,6 +511,11 @@ class SandboxPage(QWidget):
             self.opponent.set_enabled(True)
         if not running and self.agent_running:
             self.agent_running = False
+            self._record_finished()
+            self.agent_level.setEnabled(True)
+            self.opp_level.setEnabled(True)
+            self.learn.setEnabled(self.learning is not None)
+            self._levels_changed()
             self._unlock_board()
             self.board.window().removeEventFilter(self)
             self.model.agent_controlled = None

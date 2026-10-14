@@ -7,25 +7,36 @@ import threading
 
 import chess
 
+from argus.chess.analysis import AnalysisProfile
 from argus.chess.stockfish_client import EngineOptions, StockfishClient
+from argus.chess.strength import MovePolicy, StrengthLevel
 from argus.sandbox.game import SandboxGame
 
 log = logging.getLogger(__name__)
 
 
 class StockfishOpponent:
+    """Adversário do laboratório.
+
+    Com ``strength`` usa a mesma política de níveis do agente (MultiPV + sorteio), o que deixa
+    agente e adversário comparáveis; sem ``strength`` usa o ``Skill Level`` nativo do Stockfish.
+    """
+
     def __init__(
         self,
         game: SandboxGame,
         client: StockfishClient | None = None,
         time_s: float = 0.05,
-        skill: int = 5,
+        skill: int | None = 5,
         delay_s: float = 0.15,
+        strength: StrengthLevel | None = None,
+        seed: int | None = None,
     ) -> None:
         self.game = game
         self.client = client or StockfishClient(
-            options=EngineOptions(threads=1, hash_mb=16, skill_level=skill)
+            options=EngineOptions(threads=1, hash_mb=16, skill_level=None if strength else skill)
         )
+        self.policy = MovePolicy(strength, seed=seed) if strength is not None else None
         self.time_s = time_s
         self.delay_s = delay_s  # pausa "humana" para a tela estabilizar entre lances
         self._wake = threading.Event()
@@ -67,7 +78,7 @@ class StockfishOpponent:
             if self._stop.wait(self.delay_s):
                 return
             try:
-                move = self.client.play(board, self.time_s)
+                move = self._choose(board)
             except Exception:
                 self.errors += 1
                 log.exception("Adversário falhou")
@@ -78,6 +89,17 @@ class StockfishOpponent:
             if not self.game.push(move, by_agent=False):
                 self.errors += 1
                 log.error("Adversário produziu lance rejeitado: %s", move)
+
+    def _choose(self, board: chess.Board) -> chess.Move:
+        policy = self.policy
+        if policy is None or policy.strength.multipv <= 1:
+            return self.client.play(board, self.time_s)
+        profile = AnalysisProfile("adversario", self.time_s, policy.strength.multipv)
+        analysis = self.client.analyse(board, "opponent", profile)
+        choice = policy.choose(board, analysis)
+        if choice is None:
+            return self.client.play(board, self.time_s)
+        return choice.move
 
     @property
     def color(self) -> chess.Color:

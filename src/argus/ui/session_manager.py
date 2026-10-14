@@ -14,6 +14,7 @@ from argus.bootstrap import Services
 from argus.capture.base import ThreadedCapture
 from argus.chess.pgn import board_to_pgn
 from argus.chess.stockfish_client import StockfishClient
+from argus.chess.strength import MovePolicy
 from argus.domain.types import BoardCorners, Orientation
 from argus.execution.base import ActionExecutor
 from argus.orchestrator.controller import ControllerConfig, SessionController, SessionMode
@@ -57,6 +58,7 @@ class SessionManager(QObject):
         corners: BoardCorners | None = None,
         orientation: Orientation | None = None,
         my_color: chess.Color | None = None,
+        move_policy: MovePolicy | None = None,
     ) -> SessionController:
         if self.running:
             self.stop()
@@ -68,7 +70,10 @@ class SessionManager(QObject):
         if s.record_frames:
             record_dir = app_data_dir() / "recordings" / self.session_id
         cfg = ControllerConfig(
-            stable_frames=s.stable_frames, profile=self.services.profile(), record_dir=record_dir
+            stable_frames=s.stable_frames,
+            profile=self.services.profile(),
+            record_dir=record_dir,
+            move_policy=move_policy if mode == SessionMode.SANDBOX_AUTOPLAY else None,
         )
         self.engine = self.services.make_engine()
         ctrl = SessionController(self.services.recognizer, self.engine, executor, cfg)

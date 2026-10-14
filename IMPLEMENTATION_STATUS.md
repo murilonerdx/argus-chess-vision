@@ -1,6 +1,6 @@
 # Estado da implementação
 
-Atualizado em 2026-10-13. Legenda: ✅ implementado e verificado aqui · 🟡 implementado, **não
+Atualizado em 2026-10-14. Legenda: ✅ implementado e verificado aqui · 🟡 implementado, **não
 validado** nesta infraestrutura (Linux, sem GPU, sem desktop Windows) · ⬜ não iniciado.
 "Verificado" significa teste automatizado ou execução registrada — nunca suposição.
 
@@ -47,6 +47,8 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | Executor do laboratório + travas + idempotência | `execution/*` | ✅ | testes negativos (alvo arbitrário, position_id velho, turno, confiança…) | — |
 | Verificação visual pós-lance | controlador | ✅ | "Lance … confirmado na tela em ~120 ms" | — |
 | Laboratório (tabuleiro, adversário, promoção, contador, replay, export PGN) | `sandbox/*`, `ui/pages/sandbox_page.py` | ✅ | E2E | — |
+| Níveis de força do agente e do adversário (Iniciante/Convencional/Forte/Super inteligente + Skill Level nativo) | `chess/strength.py`, `sandbox/opponent.py`, controlador | ✅ | `tests/unit/test_strength_learning.py`; GUI e headless em `tests/e2e/test_sandbox_e2e.py`; round-robin em `docs/benchmarks/strength/ladder.md` (ADR 0007) | não há medida de Elo — rótulos não prometem rating |
+| Aprendizado do laboratório (resultado por posição/lance, placar e perda média por nível) | `storage/learning.py`, `ui/pages/sandbox_page.py` | ✅ | testes de SQLite/transposição/viés; partida por visão registrada | efeito do aprendizado na pontuação ainda **não medido** |
 | Reposicionar captura se a janela do laboratório mover | `sandbox_page.py` (`eventFilter`) | ✅ (Xvfb) | `gui_sandbox_screen_capture.py --move-window`: janela movida no 7º meio-lance, região seguiu, partida concluída sem rejeições | validar no Windows com WM real |
 | Atalho global de emergência | `ui/hotkeys.py` | 🟡 | parser testado; `RegisterHotKey` não executado (Linux) | validar no Windows |
 | Estúdio de visão (top-2, patches, correção, comparar, salvar opt-in) | `ui/pages/vision_page.py` | ✅ | teste GUI offscreen | — |
@@ -59,7 +61,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: 109 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
+* `pytest`: 121 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.

@@ -1,0 +1,86 @@
+{
+  "games_per_pair": 10,
+  "time_per_move_s": 0.05,
+  "max_plies": 200,
+  "seed": 2026,
+  "engine": "Stockfish 16",
+  "elapsed_s": 278.0,
+  "pairs": [
+    {
+      "a": "iniciante",
+      "b": "convencional",
+      "a_pts": 0.0,
+      "b_pts": 10.0,
+      "draws": 0,
+      "unfinished": 0,
+      "games": 10
+    },
+    {
+      "a": "iniciante",
+      "b": "forte",
+      "a_pts": 0.0,
+      "b_pts": 10.0,
+      "draws": 0,
+      "unfinished": 0,
+      "games": 10
+    },
+    {
+      "a": "iniciante",
+      "b": "super",
+      "a_pts": 0.0,
+      "b_pts": 10.0,
+      "draws": 0,
+      "unfinished": 0,
+      "games": 10
+    },
+    {
+      "a": "convencional",
+      "b": "forte",
+      "a_pts": 0.5,
+      "b_pts": 9.5,
+      "draws": 1,
+      "unfinished": 0,
+      "games": 10
+    },
+    {
+      "a": "convencional",
+      "b": "super",
+      "a_pts": 0.0,
+      "b_pts": 10.0,
+      "draws": 0,
+      "unfinished": 0,
+      "games": 10
+    },
+    {
+      "a": "forte",
+      "b": "super",
+      "a_pts": 1.5,
+      "b_pts": 8.5,
+      "draws": 2,
+      "unfinished": 1,
+      "games": 10
+    }
+  ],
+  "levels": {
+    "iniciante": {
+      "games": 30,
+      "score_pct": 0.0,
+      "avg_loss_cp": 43.8
+    },
+    "convencional": {
+      "games": 30,
+      "score_pct": 35.0,
+      "avg_loss_cp": 20.4
+    },
+    "forte": {
+      "games": 30,
+      "score_pct": 70.0,
+      "avg_loss_cp": 5.1
+    },
+    "super": {
+      "games": 30,
+      "score_pct": 95.0,
+      "avg_loss_cp": 0.0
+    }
+  }
+}

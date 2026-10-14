@@ -50,6 +50,8 @@ class SandboxGame:
         self.stats = SandboxStats()
         self.history: list[chess.pgn.Game] = []
         self._listeners: list[Callable[[], None]] = []
+        # (tabuleiro final, cor do agente) — chamado na thread que fez o último lance
+        self._finish_listeners: list[Callable[[chess.Board, chess.Color], None]] = []
         self.last_move: chess.Move | None = None
         self.version = 0
         self.started_at = time.time()
@@ -57,6 +59,9 @@ class SandboxGame:
 
     def add_listener(self, fn: Callable[[], None]) -> None:
         self._listeners.append(fn)
+
+    def add_finish_listener(self, fn: Callable[[chess.Board, chess.Color], None]) -> None:
+        self._finish_listeners.append(fn)
 
     def _changed(self) -> None:
         self.version += 1
@@ -109,6 +114,8 @@ class SandboxGame:
         game.headers["Black"] = "ARGUS agente" if self.agent_color == chess.BLACK else "Adversário"
         game.headers["Result"] = result
         self.history.append(game)
+        for fn in list(self._finish_listeners):
+            fn(self.board.copy(), self.agent_color)
 
     @property
     def is_over(self) -> bool:
