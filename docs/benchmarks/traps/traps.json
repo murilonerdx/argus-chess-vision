@@ -1,0 +1,105 @@
+{
+  "motor": "Stockfish 16",
+  "modelo do Planejador": "Maia 1500",
+  "planejador": [
+    {
+      "posição": "Armadilha do Elefante (5...exd5)",
+      "s": 0.75,
+      "avaliações": 10,
+      "teto": 55,
+      "candidatos": 1,
+      "armadilhas": [
+        "exd5"
+      ],
+      "melhor prático": "exd5",
+      "p_erro": 0.59,
+      "ganho": 239
+    },
+    {
+      "posição": "Italiana, 3...? (Blackburne Shilling)",
+      "s": 3.63,
+      "avaliações": 55,
+      "teto": 55,
+      "candidatos": 6,
+      "armadilhas": [],
+      "melhor prático": "Nf6",
+      "p_erro": 0.01,
+      "ganho": 26
+    },
+    {
+      "posição": "Posição inicial",
+      "s": 3.64,
+      "avaliações": 55,
+      "teto": 55,
+      "candidatos": 6,
+      "armadilhas": [],
+      "melhor prático": "e4",
+      "p_erro": 0,
+      "ganho": 22
+    },
+    {
+      "posição": "Siciliana Najdorf, 6.Bg5",
+      "s": 3.6,
+      "avaliações": 55,
+      "teto": 55,
+      "candidatos": 6,
+      "armadilhas": [],
+      "melhor prático": "Qa5",
+      "p_erro": 0.52,
+      "ganho": 298
+    },
+    {
+      "posição": "Meio-jogo (Gambito da Dama Recusado)",
+      "s": 3.28,
+      "avaliações": 50,
+      "teto": 55,
+      "candidatos": 6,
+      "armadilhas": [],
+      "melhor prático": "g3",
+      "p_erro": 0,
+      "ganho": 11
+    }
+  ],
+  "bots": {
+    "armadilheiro": {
+      "lances com busca": 123,
+      "lances-armadilha escolhidos": 25,
+      "taxa": 0.203,
+      "ganho esperado médio (cp)": 79.6,
+      "tempo mediano (s)": 0.74,
+      "tempo p90 (s)": 0.768
+    },
+    "controle": {
+      "lances com busca": 127,
+      "lances-armadilha escolhidos": 13,
+      "taxa": 0.102,
+      "ganho esperado médio (cp)": 43.0,
+      "tempo mediano (s)": 0.744,
+      "tempo p90 (s)": 0.779
+    }
+  },
+  "partidas": [
+    [
+      "armadilheiro",
+      "controle",
+      "1/2-1/2"
+    ],
+    [
+      "controle",
+      "armadilheiro",
+      "*"
+    ],
+    [
+      "armadilheiro",
+      "controle",
+      "1-0"
+    ],
+    [
+      "controle",
+      "armadilheiro",
+      "*"
+    ]
+  ],
+  "força": 45,
+  "tempo por lance (s)": 0.03
+}

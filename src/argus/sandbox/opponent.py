@@ -11,6 +11,7 @@ import chess
 from argus.chess.analysis import AnalysisProfile
 from argus.chess.stockfish_client import EngineOptions, StockfishClient
 from argus.chess.strength import MovePolicy, StrengthLevel
+from argus.chess.traps import TrapPolicy
 from argus.sandbox.game import SandboxGame
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,10 @@ class StockfishOpponent:
         self.policy: Any = (
             policy if policy is not None else (MovePolicy(strength, seed=seed) if strength else None)
         )
+        if isinstance(self.policy, TrapPolicy) and self.policy.engine is None:
+            # Armadilheiro: as chances práticas usam o MESMO motor, na thread do adversário (uma
+            # análise por vez); o orçamento é curto e respeita o relógio da partida (``trap_budget``).
+            self.policy.engine = self.client
         self.last_choice: Any = None
         self.time_s = time_s
         self.delay_s = delay_s  # pausa "humana" para a tela estabilizar entre lances
