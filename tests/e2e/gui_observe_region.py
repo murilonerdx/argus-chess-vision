@@ -72,10 +72,12 @@ def main() -> int:
         for i in range(1, 11):
             QTest.mouseMove(target, a + (b - a) * (i / 10))
         QTest.mouseRelease(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
-        QTest.keyClick(target, Qt.Key.Key_Return)
+        # Confirma pelo BOTÃO (sem teclado); a análise inicia sozinha ao confirmar.
+        assert target.confirm_btn.isVisible(), "botão Confirmar não apareceu"
+        QTest.mouseClick(target.confirm_btn, Qt.MouseButton.LeftButton)
         r = win.monitor.region
         result["region"] = None if r is None else [r.left, r.top, r.width, r.height, r.monitor_id]
-        win.start_observation()
+        result["auto_started"] = win.sessions.running
 
     def play(san: str) -> None:
         snap_coach(f"antes de {san}")
@@ -126,6 +128,7 @@ def main() -> int:
         and result.get("frame_shapes") == [(r[3], r[2], 3)]
         and result.get("last_analysis_fen", "").startswith("rnbqkbnr/pppp1ppp/8/4p3/4P3")
         and result.get("state_after_stop") == "stopped"
+        and result.get("auto_started") is True
         and len(coach) == 3
         and "SUA VEZ — jogue" in coach[0]  # posição inicial, eu sou as Brancas
         and "Vez do adversário" in coach[1]  # depois do meu e4

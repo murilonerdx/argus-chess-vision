@@ -25,7 +25,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 | Área | Arquivo(s) | Estado | Evidência / observação | Próxima ação |
 |---|---|---|---|---|
-| Overlay de seleção (arrasto, handles, setas, crosshair, coordenadas físicas, M=monitor) | `ui/components/region_overlay.py` | ✅ | E2E Xvfb; `test_region_overlay_builds_regions` | validar em Windows 125–200% e monitores com origem negativa |
+| Overlay de seleção (arrasto, handles, setas, crosshair, coordenadas físicas, M=monitor, botões ✔ Confirmar e iniciar / ✖ Cancelar) | `ui/components/region_overlay.py` | ✅ Xvfb · 🟡 Windows | E2E Xvfb confirmando **pelo botão** (inicia a análise sozinho); testes: botão sem teclado, Enter, cancelar, interior da seleção com alfa ≥ 1 (no Windows alfa 0 deixa o clique atravessar) | validar no Windows 125–200% e monitores com origem negativa |
 | Seleção por janela (tecla W) | idem | 🟡 | Win32 `DwmGetWindowAttribute`; sem teste | validar no Windows |
 | DPI por monitor / coordenadas negativas | `execution/coordinate_transform.py`, `capture/monitors.py` | ✅ lógica · 🟡 Windows real | testes unitários com dpr 1,5 e origem negativa | E2E no Windows multi-monitor |
 | Captura MSS | `capture/mss_provider.py` | ✅ | E2E Xvfb 15–20 FPS | — |
@@ -59,7 +59,7 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 
 ## Testes executados nesta infraestrutura
 
-* `pytest`: 107 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
+* `pytest`: 109 testes (unitários, integração, E2E offscreen, desempenho) — todos passando em 3 execuções seguidas.
 * `ruff check`, `ruff format --check`, `mypy` — sem erros.
 * `xvfb-run … tests/e2e/gui_sandbox_screen_capture.py` — partida completa observando a tela real via MSS.
 * `xvfb-run … tests/e2e/gui_observe_region.py` — seleção por arrasto, captura, reconhecimento, análise, lance externo detectado, PARAR.

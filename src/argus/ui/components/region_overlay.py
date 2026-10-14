@@ -1,9 +1,16 @@
 """``RegionSelectionOverlay``: seleção de região por arrastar, com handles, crosshair e coordenadas.
 
 Uma janela transparente por monitor (nenhuma captura de tela é feita para selecionar).
-Teclas: Enter/duplo clique confirma; Esc cancela; setas ajustam 1 px (Shift = 10 px,
-Ctrl = redimensiona); M seleciona o monitor inteiro; W (Windows) a janela sob o cursor.
+Confirmação: botão "Confirmar e iniciar" junto da seleção, Enter ou duplo clique; cancelar:
+botão "Cancelar", Esc ou clique direito. Setas ajustam 1 px (Shift = 10 px, Ctrl =
+redimensiona); M seleciona o monitor inteiro; W (Windows) a janela sob o cursor.
 O resultado é emitido como ``Region`` em coordenadas FÍSICAS.
+
+Particularidades do Windows tratadas aqui:
+* pixels com alfa 0 numa janela translúcida deixam o clique ATRAVESSAR para a janela de baixo;
+  o interior da seleção é pintado com alfa 1/255 (invisível) para continuar recebendo o mouse;
+* janelas ``Tool`` sem moldura frequentemente não recebem foco de teclado; usamos uma janela
+  comum sem moldura, ativamos explicitamente e oferecemos botões (não dependem do teclado).
 """
 
 from __future__ import annotations
@@ -12,7 +19,7 @@ import os
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -24,7 +31,7 @@ from PySide6.QtGui import (
     QPen,
     QScreen,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from argus.capture.monitors import list_monitors
 from argus.domain.types import Region
@@ -69,10 +76,11 @@ class _ScreenOverlay(QWidget):
         super().__init__(None)
         self.mapping = mapping
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+            Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setGeometry(screen.geometry())
@@ -82,6 +90,52 @@ class _ScreenOverlay(QWidget):
         self._sel_origin = QRectF()
         self._mouse = QPointF(-1, -1)
         self.message = ""
+        # Barra de ações junto da seleção: funciona só com o mouse, sem depender de foco.
+        self.toolbar = QWidget(self)
+        self.toolbar.setObjectName("RegionToolbar")
+        self.toolbar.setStyleSheet(
+            "#RegionToolbar { background: rgba(15,18,22,235); border: 1px solid #2bd4c4; border-radius: 8px; }"
+            "QPushButton { padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 10pt; }"
+            "QPushButton#Confirm { background: #2bd4c4; color: #06201d; border: none; }"
+            "QPushButton#Cancel { background: #2a333e; color: #e6edf3; border: 1px solid #3a4552; }"
+        )
+        bar = QHBoxLayout(self.toolbar)
+        bar.setContentsMargins(6, 6, 6, 6)
+        bar.setSpacing(6)
+        self.confirm_btn = QPushButton("✔ Confirmar e iniciar (Enter)")
+        self.confirm_btn.setObjectName("Confirm")
+        self.cancel_btn = QPushButton("✖ Cancelar (Esc)")
+        self.cancel_btn.setObjectName("Cancel")
+        for b in (self.confirm_btn, self.cancel_btn):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # teclas continuam indo para o overlay
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bar.addWidget(b)
+        self.confirm_btn.clicked.connect(self._confirm)
+        self.cancel_btn.clicked.connect(self.cancelled.emit)
+        self.toolbar.adjustSize()
+        self.toolbar.hide()
+        self._place_toolbar()
+
+    def grab_focus(self) -> None:
+        """Ativa a janela e pega o teclado (Windows pode recusar a 1ª tentativa)."""
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+
+    def _place_toolbar(self) -> None:
+        if self.sel is None or self._drag_mode is not None or self._region() is None:
+            self.toolbar.hide()
+            return
+        s = self.sel.normalized()
+        self.toolbar.adjustSize()
+        tw, th = self.toolbar.width(), self.toolbar.height()
+        x = int(min(max(4.0, s.right() - tw), self.width() - tw - 4))
+        y = int(s.bottom() + 10)
+        if y + th > self.height() - 4:  # sem espaço abaixo: acima da seleção ou dentro dela
+            y = int(s.top() - th - 30) if s.top() - th - 30 > 4 else int(s.bottom() - th - 10)
+        self.toolbar.move(x, y)
+        self.toolbar.show()
+        self.toolbar.raise_()
 
     # ------------------------------------------------------------ utilidades
     def _region(self) -> Region | None:
@@ -112,6 +166,8 @@ class _ScreenOverlay(QWidget):
 
     # --------------------------------------------------------------- eventos
     def mousePressEvent(self, e: QMouseEvent) -> None:
+        if not self.hasFocus():
+            self.grab_focus()
         if e.button() == Qt.MouseButton.RightButton:
             self.cancelled.emit()
             return
@@ -126,6 +182,7 @@ class _ScreenOverlay(QWidget):
         else:
             self._drag_mode = hit
         self._sel_origin = QRectF(self.sel) if self.sel is not None else QRectF()
+        self.toolbar.hide()
         self.update()
 
     def mouseMoveEvent(self, e: QMouseEvent) -> None:
@@ -165,6 +222,7 @@ class _ScreenOverlay(QWidget):
         self._drag_mode = None
         if self.sel is not None:
             self.sel = self.sel.normalized()
+        self._place_toolbar()
         self.update()
 
     def mouseDoubleClickEvent(self, e: QMouseEvent) -> None:
@@ -206,6 +264,7 @@ class _ScreenOverlay(QWidget):
                 self.sel.setHeight(max(8, self.sel.height() + dy))
             else:
                 self.sel.translate(dx, dy)
+        self._place_toolbar()
         self.update()
 
     def _confirm(self) -> None:
@@ -226,8 +285,9 @@ class _ScreenOverlay(QWidget):
         p.setFont(font)
         if self.sel is not None:
             s = self.sel.normalized()
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-            p.fillRect(s, Qt.GlobalColor.transparent)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            # Alfa 1/255: visualmente transparente, mas o Windows não deixa o clique atravessar.
+            p.fillRect(s, QColor(0, 0, 0, 1))
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             p.setPen(QPen(ACCENT, 2))
             p.drawRect(s)
@@ -248,8 +308,8 @@ class _ScreenOverlay(QWidget):
             px, py = self.mapping.to_physical_point(g.x() + self._mouse.x(), g.y() + self._mouse.y())
             self._label(p, self._mouse + QPointF(14, 24), f"({px}, {py})")
         help_text = (
-            "Arraste para selecionar o tabuleiro · Enter confirma · Esc cancela · setas ajustam · "
-            "M = monitor inteiro · W = janela sob o cursor"
+            "Arraste sobre o tabuleiro → ✔ Confirmar e iniciar · Esc/clique direito cancela · "
+            "M = monitor inteiro · W = janela"
         )
         self._label(p, QPointF(16, 28), help_text)
         if self.message:
@@ -294,11 +354,16 @@ class RegionSelectionOverlay:
         for ov in self._overlays:
             ov.show()
             ov.raise_()
-        under = QGuiApplication.screenAt(QCursor.pos())
-        for ov in self._overlays:
-            if under is not None and ov.geometry().contains(QPoint(QCursor.pos())):
-                ov.activateWindow()
-                ov.setFocus()
+            ov._place_toolbar()
+        target = next(
+            (ov for ov in self._overlays if ov.geometry().contains(QPoint(QCursor.pos()))),
+            self._overlays[0] if self._overlays else None,
+        )
+        if target is not None:
+            target.grab_focus()
+            # O Windows às vezes nega o foco na 1ª tentativa (proteção de primeiro plano).
+            QTimer.singleShot(0, target, target.grab_focus)
+            QTimer.singleShot(200, target, target.grab_focus)
 
     def _close_all(self) -> None:
         for ov in self._overlays:

@@ -68,9 +68,10 @@ scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
 
 1. **Monitor → "Eu jogo de: Brancas/Pretas"** (deixe marcado "Minha cor está embaixo na tela").
 2. **Selecionar região**: uma camada transparente cobre cada monitor; arraste sobre o tabuleiro,
-   ajuste pelos *handles*/setas e confirme com **Enter** (`M` = monitor inteiro, `W` = janela sob o
-   cursor no Windows, `Esc` cancela).
-3. **Iniciar análise.** A partir daí, em tempo real:
+   ajuste pelos *handles*/setas e clique em **✔ Confirmar e iniciar** (ou Enter / duplo clique;
+   `M` = monitor inteiro, `W` = janela sob o cursor no Windows, `Esc`/clique direito cancela).
+   Mantenha a janela do ARGUS **fora** da área do tabuleiro (o app avisa se ela estiver por cima).
+3. A análise **começa sozinha** ao confirmar. A partir daí, em tempo real:
    * na sua vez: **"SUA VEZ — jogue Cf3 (g1 → f3)"**, seta no tabuleiro, plano dos próximos lances
      e avaliação do seu ponto de vista;
    * na vez do adversário: "Vez do adversário — aguardando", com a resposta mais forte dele;

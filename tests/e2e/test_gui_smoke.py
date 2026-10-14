@@ -51,16 +51,72 @@ def test_vision_page_recognizes_and_corrects(qgui):
     assert page.templates.calibrated
 
 
-def test_region_overlay_builds_regions(qgui):
-    from PySide6.QtCore import QRectF
+def _drag(widget, a, b):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QTest.mousePress(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+    QTest.mouseMove(widget, b)
+    QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+
+
+def test_region_overlay_confirm_button_only_mouse(qgui):
+    """Confirmação sem teclado: arrastar + clicar no botão ✔ Confirmar e iniciar."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
 
     from argus.ui.components.region_overlay import RegionSelectionOverlay
 
     results = []
     ov = RegionSelectionOverlay(results.append)
-    assert ov._overlays
+    ov.show()
     o = ov._overlays[0]
-    o.sel = QRectF(10, 20, 200, 150)
-    o._confirm()
+    assert not o.toolbar.isVisible()  # sem seleção ainda
+    _drag(o, QPoint(40, 60), QPoint(340, 330))
+    assert o.toolbar.isVisible() and o.confirm_btn.isVisible()
+    # a barra fica junto da seleção, dentro da tela
+    assert o.rect().contains(o.toolbar.geometry())
+    QTest.mouseClick(o.confirm_btn, Qt.MouseButton.LeftButton)
     assert results and isinstance(results[0], Region)
-    assert results[0].width >= 200 and results[0].height >= 150
+    assert results[0].width >= 300 and results[0].height >= 270
+
+
+def test_region_overlay_cancel_button_and_enter(qgui):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from argus.ui.components.region_overlay import RegionSelectionOverlay
+
+    results = []
+    ov = RegionSelectionOverlay(results.append)
+    ov.show()
+    o = ov._overlays[0]
+    _drag(o, QPoint(10, 10), QPoint(200, 200))
+    QTest.mouseClick(o.cancel_btn, Qt.MouseButton.LeftButton)
+    assert results == [None]
+
+    results2 = []
+    ov2 = RegionSelectionOverlay(results2.append)
+    ov2.show()
+    o2 = ov2._overlays[0]
+    _drag(o2, QPoint(10, 10), QPoint(200, 200))
+    QTest.keyClick(o2, Qt.Key.Key_Return)
+    assert results2 and results2[0] is not None
+
+
+def test_region_overlay_selection_stays_clickable(qgui):
+    """Interior da seleção com alfa > 0: no Windows, alfa 0 deixaria o clique atravessar."""
+    from PySide6.QtCore import QPoint
+
+    from argus.ui.components.region_overlay import RegionSelectionOverlay
+
+    ov = RegionSelectionOverlay(lambda r: None)
+    ov.show()
+    o = ov._overlays[0]
+    _drag(o, QPoint(50, 80), QPoint(250, 280))
+    img = o.grab().toImage()
+    dpr = img.devicePixelRatio()
+    inside = img.pixelColor(int(150 * dpr), int(180 * dpr))
+    assert inside.alpha() >= 1  # clicável
+    assert inside.alpha() <= 3  # e visualmente transparente
+    o.close()

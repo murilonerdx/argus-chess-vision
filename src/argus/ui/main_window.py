@@ -211,9 +211,11 @@ class MainWindow(QMainWindow):
 
     def _region_selected(self, region: Region | None) -> None:
         self._overlay = None
-        self.showNormal()
-        self.raise_()
+        # Não traz o ARGUS para a frente: ele poderia cobrir o tabuleiro que vai ser capturado.
+        if self.isMinimized():
+            self.showNormal()
         if region is None:
+            self._message("info", "Seleção de região cancelada")
             return
         self.monitor.set_region(region)
         s = self.services.settings
@@ -226,6 +228,40 @@ class MainWindow(QMainWindow):
         ):
             self.sessions.controller.select_region(region)
         self._message("info", f"Região selecionada: {region.width}×{region.height} px em {region.monitor_id}")
+        self._warn_if_covering(region)
+        self.goto("monitor")
+        if not self.sessions.running:
+            self.start_observation()  # "Confirmar e iniciar": já começa a observar
+
+    def _warn_if_covering(self, region: Region) -> bool:
+        """Avisa se a própria janela do ARGUS está sobre a região capturada."""
+        handle = self.windowHandle()
+        screen = handle.screen() if handle is not None else None
+        if screen is None:
+            return False
+        g = screen.geometry()
+        from argus.capture.monitors import list_monitors
+        from argus.execution.coordinate_transform import build_mapping
+
+        mapping = build_mapping(
+            screen.name(), (g.x(), g.y(), g.width(), g.height()), screen.devicePixelRatio(), list_monitors()
+        )
+        fg = self.frameGeometry()
+        mine = mapping.logical_rect_to_region(fg.x(), fg.y(), fg.width(), fg.height())
+        overlap = not (
+            mine.right <= region.left
+            or region.right <= mine.left
+            or mine.bottom <= region.top
+            or region.bottom <= mine.top
+        )
+        if overlap and mine.monitor_id == region.monitor_id:
+            self._message(
+                "warning",
+                "A janela do ARGUS está sobre a região selecionada — mova-a para o lado (ou para outro "
+                "monitor) para que o tabuleiro fique visível.",
+            )
+            return True
+        return False
 
     def _start_analysis_flow(self) -> None:
         self.goto("monitor")
