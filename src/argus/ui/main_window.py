@@ -37,6 +37,7 @@ from argus.ui.components.region_overlay import RegionSelectionOverlay
 from argus.ui.dialogs.metadata_dialog import MetadataDialog
 from argus.ui.hotkeys import GlobalHotkey
 from argus.ui.icons import icon
+from argus.ui.pages.analysis_page import AnalysisPage
 from argus.ui.pages.monitor_page import MonitorPage
 from argus.ui.pages.other_pages import BenchmarkPage, EnginePage, HistoryPage, HomePage, SettingsPage
 from argus.ui.pages.planner_page import PlannerPage
@@ -54,6 +55,7 @@ PAGES = [
     ("planner", "Planejador", "plan"),
     ("sandbox", "Laboratório", "sandbox"),
     ("play", "Jogar & Treinar", "trophy"),
+    ("analysis", "Análise", "analysis"),
     ("vision", "Visão", "eye"),
     ("engine", "Motor", "engine"),
     ("history", "Histórico", "history"),
@@ -118,13 +120,14 @@ class MainWindow(QMainWindow):
         self.planner = PlannerPage(self.sessions)
         self.sandbox = SandboxPage(self.sessions)
         self.play = PlayPage(self.sessions)
+        self.analysis = AnalysisPage(self.sessions)
         self.vision = VisionPage(services)
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
         self.settings_page = SettingsPage(services)
-        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.vision, self.engine, self.history, self.bench,
-                     self.settings_page):  # fmt: skip
+        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.analysis, self.vision, self.engine,
+                     self.history, self.bench, self.settings_page):  # fmt: skip
             inner = QWidget()
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
@@ -351,6 +354,7 @@ class MainWindow(QMainWindow):
         self.sandbox.shutdown()
         self.planner.shutdown()
         self.play.shutdown()
+        self.analysis.shutdown()
         if self._hotkey is not None:
             self._hotkey.stop()
         self.services.save()
