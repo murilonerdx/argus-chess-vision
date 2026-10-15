@@ -101,6 +101,7 @@ CV_MIN_DECISIONS = 120  # abaixo disso, prior fixo
 CV_FOLDS = 3
 P_FLOOR = 1e-4  # probabilidade mínima de um lance (o modelo do bot não alcançaria o lance jogado)
 MIN_SUPPORT = 10  # decisões em que o tipo de lance fazia diferença, para mostrar o gosto
+SHOWN_MIN_CP = 10.0  # gostos menores que isso não aparecem (ruído; ver docs/benchmarks/observation)
 STRENGTH_GRID = tuple(range(0, 101, 2))
 YOU = "Você"  # mesmo nome do ProgressStore
 OPPONENTS = "Adversários"  # adversário sem nome no Monitor
@@ -441,7 +442,7 @@ class ObservedProfile:
         out = [
             (Tag(k), v)
             for k, v in self.tag_bonus.items()
-            if abs(v) >= 5 and self.support.get(k, 0) >= MIN_SUPPORT
+            if abs(v) >= SHOWN_MIN_CP and self.support.get(k, 0) >= MIN_SUPPORT
         ]
         return sorted(out, key=lambda kv: -abs(kv[1]))
 
