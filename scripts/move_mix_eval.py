@@ -34,11 +34,14 @@ class _Side:
     multipv: int
 
 
-def run(games: int, strength: int, mix: MoveMix, play_time: float) -> dict[str, object]:
+def run(
+    games: int, strength: int, mix: MoveMix, play_time: float, opp_strength: int | None = None
+) -> dict[str, object]:
     engine = StockfishClient(None, EngineOptions(threads=1, hash_mb=32))
     tmp = Path(tempfile.mkdtemp(prefix="argus-mix-"))
     store = LearningStore(tmp / "lab.sqlite3")
     level = strength_from_value(strength)
+    opp_level = strength_from_value(strength if opp_strength is None else opp_strength)
     score = 0.0
     openings: dict[str, set[str]] = {"mistura": set(), "normal": set()}
     blocks: list[dict[str, int]] = []
@@ -47,10 +50,10 @@ def run(games: int, strength: int, mix: MoveMix, play_time: float) -> dict[str, 
     try:
         for g in range(games):
             mixer = MixPolicy(level, mix, LearnedMoves(None, store.move_stats), seed=100 + g, natural=True)
-            plain = MovePolicy(level, seed=500 + g, natural=True)
+            plain = MovePolicy(opp_level, seed=500 + g, natural=True)
             mix_white = g % 2 == 0
             a = _Side(BotSpec("equilibrado", strength), mixer, mixer.strength.multipv)
-            b = _Side(BotSpec("equilibrado", strength), plain, max(1, level.multipv))
+            b = _Side(BotSpec("equilibrado", strength), plain, max(1, opp_level.multipv))
             white, black = (a, b) if mix_white else (b, a)
             board, result = play_bot_game(white, black, engine, play_time, 160)  # type: ignore[arg-type]
             s_white = {"1-0": 1.0, "0-1": 0.0}.get(result, 0.5)
@@ -74,6 +77,7 @@ def run(games: int, strength: int, mix: MoveMix, play_time: float) -> dict[str, 
     return {
         "games": games,
         "strength": strength,
+        "opp_strength": strength if opp_strength is None else opp_strength,
         "mix": mix.to_dict(),
         "play_time_s": play_time,
         "mix_score_pct": round(100 * score / games, 1),
@@ -115,14 +119,18 @@ def main() -> None:
     ap.add_argument("--strength", type=int, default=60)
     ap.add_argument("--mix", default="50,30,20", help="muito bons,aprendidos,razoáveis")
     ap.add_argument("--play-time", type=float, default=0.03)
+    ap.add_argument(
+        "--opp-strength", type=int, default=None, help="força do bot sem mistura (padrão: a mesma)"
+    )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
     vg, le, re_ = (float(x) for x in args.mix.split(","))
-    res = run(args.games, args.strength, MoveMix(vg, le, re_), args.play_time)
+    res = run(args.games, args.strength, MoveMix(vg, le, re_), args.play_time, args.opp_strength)
     print(json.dumps(res, ensure_ascii=False))
     if args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
-        name = f"mix-{args.strength}-{args.mix.replace(',', '-')}.json"
+        opp = args.strength if args.opp_strength is None else args.opp_strength
+        name = f"mix-{args.strength}-{args.mix.replace(',', '-')}-vs{opp}-g{args.games}.json"
         (args.out / name).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

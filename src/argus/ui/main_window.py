@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         self.repertoire = RepertoirePage(self.sessions)
         self.learning = LearningPage(services.settings)
         self.learning.playAgainst.connect(self._play_mirror)
+        self.planner.addToRepertoire.connect(self._add_to_repertoire)
         self.vision = VisionPage(services)
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
@@ -219,6 +220,17 @@ class MainWindow(QMainWindow):
             self.play.refresh()
         if PAGES[row][0] == "repertoire":
             self.repertoire.refresh()
+
+    def _add_to_repertoire(self, start_fen: str, moves: list[str], color: chess.Color | None) -> None:
+        """Planejador → Repertório (cor do treinador; "os dois lados" usa quem faz o 1º lance)."""
+        if color is None:
+            color = chess.Board(start_fen).turn
+        res = self.repertoire.add_line(start_fen, moves, color)
+        self.planner.plan_msg.setText(
+            self.repertoire.msg.text() if not res.error else f"Repertório: {res.error}"
+        )
+        if not res.error:
+            self.goto("repertoire")
 
     def _play_mirror(self, key: str) -> None:
         """Página Aprendizado → Laboratório com o espelho como adversário."""

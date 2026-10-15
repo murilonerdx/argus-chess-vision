@@ -71,6 +71,8 @@ class _EngineBridge(QObject):
 
 
 class PlannerPage(QWidget):
+    addToRepertoire = Signal(str, object, object)  # FEN inicial, [uci], cor (Repertório.add_line)
+
     def __init__(self, sessions: SessionManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.sessions = sessions
@@ -226,6 +228,12 @@ class PlannerPage(QWidget):
         )
         self.challenge_btn.clicked.connect(self.challenge_plan)
         plan_row.addWidget(self.challenge_btn)
+        self.rep_btn = QPushButton("Adicionar ao repertório")
+        self.rep_btn.setToolTip(
+            "Guarda esta linha no seu repertório (da sua cor) para treinar com repetição espaçada"
+        )
+        self.rep_btn.clicked.connect(self.add_to_repertoire)
+        plan_row.addWidget(self.rep_btn)
         self.plan_msg = QLabel("")
         self.plan_msg.setObjectName("Muted")
         self.plan_msg.setWordWrap(True)
@@ -710,6 +718,14 @@ class PlannerPage(QWidget):
             promised_cp=promised,
             source="planejador",
         )
+
+    def add_to_repertoire(self) -> None:
+        board, _, _ = self.game.snapshot()
+        moves = [m.uci() for m in self._line_moves(board)]
+        if not moves:
+            self.plan_msg.setText("Faça pelo menos um lance para adicionar ao repertório.")
+            return
+        self.addToRepertoire.emit(self.start_fen, moves, self.my_color())
 
     def send_plan(self) -> None:
         plan = self.current_plan()
