@@ -1,0 +1,44 @@
+{
+ "games": 16,
+ "strength": 60,
+ "opp_strength": 60,
+ "mix": {
+  "very_good": 20.0,
+  "learned": 20.0,
+  "reasonable": 60.0
+ },
+ "play_time_s": 0.03,
+ "mix_score_pct": 68.8,
+ "distinct_openings_6ply": {
+  "mistura": 8,
+  "normal": 8
+ },
+ "sources_by_quarter": [
+  {
+   "muito bom": 68,
+   "aprendido": 0,
+   "razoável": 139
+  },
+  {
+   "muito bom": 65,
+   "aprendido": 0,
+   "razoável": 132
+  },
+  {
+   "muito bom": 61,
+   "aprendido": 0,
+   "razoável": 105
+  },
+  {
+   "muito bom": 97,
+   "aprendido": 1,
+   "razoável": 174
+  }
+ ],
+ "avg_loss_by_source_cp": {
+  "muito bom": 1.7,
+  "aprendido": 87.0,
+  "razoável": 78.3
+ },
+ "seconds": 70.4
+}

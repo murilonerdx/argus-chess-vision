@@ -263,8 +263,9 @@ resultado entra na experiência e os que funcionam viram "aprendidos"). Os pesos
 aprendido]" etc. e o resumo da partida conta quantos lances de cada fonte.
 
 Com a mistura ligada, a força vem dos pesos (o pior lance possível é um "razoável"): medido com 0,03 s
-por lance, 50/30/20 fez 96,9% contra Força 75, 65,6% contra Força 85 e 6,2% contra Força 95 (16 partidas
-cada; [ADR 0018](docs/decisions/0018-move-mix.md)). Em partidas bot × bot os lances "aprendidos" da
+por lance, 50/30/20 fez 96,9% contra Força 75, 65,6% contra Força 85 e 6,2% contra Força 95; 20/20/60 fez
+68,8% contra Força 60 e 15,6% contra Força 75 (16 partidas cada; [ADR 0018](docs/decisions/0018-move-mix.md)).
+Mais "razoáveis" = bot mais fraco. Em partidas bot × bot os lances "aprendidos" da
 experiência são raros (as posições só se repetem na abertura); as partidas observadas alimentam muito
 mais essa fonte.
 

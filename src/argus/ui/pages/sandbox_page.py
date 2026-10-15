@@ -283,7 +283,8 @@ class SandboxPage(QWidget):
             "Vale para o agente e para o adversário Stockfish. A cada lance o bot sorteia a fonte: "
             "muito bom (perde ≤ 0,25 para o melhor), aprendido (visto em partidas observadas ou que já "
             "venceu aqui; nunca um erro grave) ou razoável (perde 0,25–1,5: é assim que ele experimenta "
-            "lances novos, e os que dão certo viram aprendidos)."
+            "lances novos, e os que dão certo viram aprendidos). Com a mistura, a força vem dos pesos: "
+            "medido, 50/30/20 joga entre Força 85 e 95 e 20/20/60 perto de Força 65."
         )
         self.mix_on.setChecked(bool((self.settings.extra.get("move_mix") or {}).get("on", False)))
         self.mix_on.toggled.connect(self._mix_changed)

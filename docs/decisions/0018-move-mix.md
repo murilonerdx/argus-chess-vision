@@ -42,11 +42,14 @@ Stockfish 16, 1 thread):
 | 50/30/20 | Força 85 | 16 | 65,6% |
 | 50/30/20 | Força 95 | 16 | 6,2% |
 | 50/30/20 | Força 100 | 16 | 3,1% |
+| 20/20/60 | Força 60 | 16 | 68,8% |
+| 20/20/60 | Força 75 | 16 | 15,6% |
 
 Perda média dos lances jogados por fonte (50/30/20, 64 partidas acima): muito bom ≈ 2,5 cp, aprendido
 ≈ 28–36 cp, razoável ≈ 75 cp. Lances "aprendidos" efetivamente jogados em partidas bot × bot com a
 experiência começando vazia: 0–2 por bloco de 4 partidas (as posições só se repetem na abertura).
-Medições em andamento (mistura 20/20/60 e uma série de 80 partidas) serão acrescentadas aqui.
+Leitura: 50/30/20 fica entre Força 85 e 95; 20/20/60 perto de Força 65 — mais "razoáveis" = bot mais
+fraco, então os pesos fazem o papel do controle de força. Série longa (80 partidas): em andamento.
 
 **Consequências e limites.**
 * Com a mistura ligada, a força vem dos pesos, não do controle de força: o pior lance possível é um
