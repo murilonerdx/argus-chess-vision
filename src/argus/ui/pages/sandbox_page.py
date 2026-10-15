@@ -425,7 +425,7 @@ class SandboxPage(QWidget):
         self.settings.extra["move_mix"] = {"on": self.mix_on.isChecked(), **cfg}
 
     def _experience(self) -> object:
-        return self.learning.move_stats if self.learning is not None else None
+        return self.learning  # posição exata + estrutura de peões (``move_mix.LearnedMoves``)
 
     def _observed_only(self) -> bool:
         return bool(self.settings.extra.get("observed_only", False))

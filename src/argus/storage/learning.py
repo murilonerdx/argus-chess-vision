@@ -5,6 +5,11 @@ registrado com o resultado do ponto de vista de QUEM o jogou (inclusive os lance
 adversário — o agente também aprende com as derrotas). ``move_stats`` devolve esse histórico
 para ``argus.chess.strength.choose_move``, que favorece lances que venceram — sempre dentro dos
 candidatos aceitáveis do nível. Nada sai da máquina; não há modelo de IA nem serviço externo.
+
+Segundo nível, que generaliza: ``struct_move_stats`` guarda o resultado por **estrutura de peões**
+(onde estão os peões dos dois lados + quem joga) e lance (peça + casas), em até ``max_struct_plies``
+meios-lances. Posições idênticas quase não se repetem depois da abertura; estruturas de peões se
+repetem muito mais — é assim que um jogador aprende planos ("nesta estrutura, Ce5 funciona").
 """
 
 from __future__ import annotations
@@ -42,12 +47,33 @@ CREATE TABLE IF NOT EXISTS lab_moves (
     losses INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (position_key, move_uci)
 );
+CREATE TABLE IF NOT EXISTS lab_struct_moves (
+    struct_key TEXT NOT NULL,
+    move_key TEXT NOT NULL,
+    wins INTEGER NOT NULL DEFAULT 0,
+    draws INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (struct_key, move_key)
+);
 """
 
 
 def position_key(board: chess.Board) -> str:
     """Peças + vez + roques + en passant (sem relógios): posições iguais por transposição batem."""
     return board.epd()
+
+
+def structure_key(board: chess.Board) -> str:
+    """Estrutura de peões (casas dos peões brancos e pretos) + quem joga."""
+    w = int(board.pieces(chess.PAWN, chess.WHITE))
+    b = int(board.pieces(chess.PAWN, chess.BLACK))
+    return f"{w:x}:{b:x}:{'w' if board.turn == chess.WHITE else 'b'}"
+
+
+def move_key(board: chess.Board, move: chess.Move) -> str:
+    """Peça + lance (``Ng1f3``): o mesmo lance de outra peça não conta."""
+    piece = board.piece_at(move.from_square)
+    return (piece.symbol() if piece is not None else "?") + move.uci()
 
 
 @dataclass(frozen=True)
@@ -66,9 +92,10 @@ class LevelRecord:
 
 
 class LearningStore:
-    def __init__(self, path: Path | None = None, max_plies: int = 30) -> None:
+    def __init__(self, path: Path | None = None, max_plies: int = 30, max_struct_plies: int = 120) -> None:
         self.path = path or (app_data_dir() / "argus.sqlite3")
         self.max_plies = max_plies
+        self.max_struct_plies = max_struct_plies
         self._lock = threading.Lock()
         with self._connect() as con:
             con.executescript(_SCHEMA)
@@ -85,16 +112,22 @@ class LearningStore:
         opponent_level: str,
         agent_acpl: float | None = None,
         learn: bool = True,
+        result: str | None = None,
     ) -> None:
-        """``board``: partida terminada (com ``move_stack``). Partidas sem resultado são ignoradas."""
-        outcome = board.outcome(claim_draw=True)
-        if outcome is None:
+        """``board``: partida terminada (com ``move_stack``). Partidas sem resultado são ignoradas.
+
+        ``result`` ("1-0"/"0-1"/"1/2-1/2"): para partidas encerradas sem fim no tabuleiro
+        (adjudicação, desistência, tempo).
+        """
+        if result is None:
+            outcome = board.outcome(claim_draw=True)
+            if outcome is None:
+                return
+            result = outcome.result()
+        if result not in ("1-0", "0-1", "1/2-1/2"):
             return
-        result = outcome.result()
-        if outcome.winner is None:
-            agent_score = 0.5
-        else:
-            agent_score = 1.0 if outcome.winner == agent_color else 0.0
+        winner = {"1-0": chess.WHITE, "0-1": chess.BLACK}.get(result)
+        agent_score = 0.5 if winner is None else (1.0 if winner == agent_color else 0.0)
         game = chess.pgn.Game.from_board(board)
         game.headers["Event"] = "ARGUS laboratório local"
         game.headers["White"] = (
@@ -104,17 +137,21 @@ class LearningStore:
             f"agente ({agent_level})" if agent_color == chess.BLACK else f"adversário ({opponent_level})"
         )
         rows: list[tuple[str, str, int, int, int]] = []
+        struct_rows: list[tuple[str, str, int, int, int]] = []
         if learn:
             replay = board.root()
-            for mv in board.move_stack[: self.max_plies]:
+            for ply, mv in enumerate(board.move_stack[: max(self.max_plies, self.max_struct_plies)]):
                 mover = replay.turn
-                if outcome.winner is None:
+                if winner is None:
                     w, d, lo = 0, 1, 0
-                elif outcome.winner == mover:
+                elif winner == mover:
                     w, d, lo = 1, 0, 0
                 else:
                     w, d, lo = 0, 0, 1
-                rows.append((position_key(replay), mv.uci(), w, d, lo))
+                if ply < self.max_plies:
+                    rows.append((position_key(replay), mv.uci(), w, d, lo))
+                if ply < self.max_struct_plies:
+                    struct_rows.append((structure_key(replay), move_key(replay, mv), w, d, lo))
                 replay.push(mv)
         with self._lock, self._connect() as con:
             con.execute(
@@ -138,6 +175,12 @@ class LearningStore:
                 "draws = draws + excluded.draws, losses = losses + excluded.losses",
                 rows,
             )
+            con.executemany(
+                "INSERT INTO lab_struct_moves (struct_key, move_key, wins, draws, losses) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(struct_key, move_key) DO UPDATE SET wins = wins + excluded.wins, "
+                "draws = draws + excluded.draws, losses = losses + excluded.losses",
+                struct_rows,
+            )
 
     # ------------------------------------------------------------- consulta
     def move_stats(self, board: chess.Board) -> dict[str, tuple[int, int, int]]:
@@ -147,6 +190,19 @@ class LearningStore:
                 (position_key(board),),
             ).fetchall()
         return {r[0]: (int(r[1]), int(r[2]), int(r[3])) for r in rows}
+
+    def struct_move_stats(self, board: chess.Board) -> dict[str, tuple[int, int, int]]:
+        """``uci -> (V, E, D)`` dos lances LEGAIS aqui que já foram jogados (pela mesma peça, nas mesmas
+        casas) noutra posição com a MESMA estrutura de peões."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT move_key, wins, draws, losses FROM lab_struct_moves WHERE struct_key = ?",
+                (structure_key(board),),
+            ).fetchall()
+        if not rows:
+            return {}
+        legal = {move_key(board, m): m.uci() for m in board.legal_moves}
+        return {legal[r[0]]: (int(r[1]), int(r[2]), int(r[3])) for r in rows if r[0] in legal}
 
     def level_records(self) -> list[LevelRecord]:
         with self._lock, self._connect() as con:
@@ -171,6 +227,7 @@ class LearningStore:
         with self._lock, self._connect() as con:
             con.execute("DELETE FROM lab_games")
             con.execute("DELETE FROM lab_moves")
+            con.execute("DELETE FROM lab_struct_moves")
 
 
 def agent_acpl(reviews: dict[int, MoveReview], agent_color: chess.Color, cap_cp: int = 1000) -> float | None:

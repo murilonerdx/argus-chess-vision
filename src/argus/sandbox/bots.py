@@ -162,7 +162,12 @@ def make_policy(
                 observation = ObservationStore()
             except Exception:
                 observation = None
-        learned = LearnedMoves(observation.replies_of(None) if observation is not None else None, experience)
+        # ``experience``: ``LearningStore`` (posição + estrutura de peões) ou só ``board -> V/E/D``
+        learned = LearnedMoves(
+            observation.replies_of(None) if observation is not None else None,
+            getattr(experience, "move_stats", experience),
+            getattr(experience, "struct_move_stats", None),
+        )
         return MixPolicy(
             strength,
             mix,

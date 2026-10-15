@@ -2,7 +2,8 @@
 
 Um bot com mistura (força F, pesos muito bons/aprendidos/razoáveis) joga contra o MESMO bot sem
 mistura, alternando as cores, com uma experiência (``LearningStore``) que começa vazia e é
-alimentada a cada partida — como no laboratório. Relata: placar do bot com mistura, aberturas
+alimentada a cada partida — como no laboratório (posição exata + estrutura de peões; ``--no-structure``
+desliga a estrutura para comparar). Relata: placar do bot com mistura, aberturas
 diferentes (6 primeiros meios-lances) de cada lado, fonte dos lances por bloco de partidas
 (o "aprendido" deve crescer conforme a experiência acumula) e a perda média dos lances de cada fonte.
 
@@ -35,7 +36,12 @@ class _Side:
 
 
 def run(
-    games: int, strength: int, mix: MoveMix, play_time: float, opp_strength: int | None = None
+    games: int,
+    strength: int,
+    mix: MoveMix,
+    play_time: float,
+    opp_strength: int | None = None,
+    structure: bool = True,
 ) -> dict[str, object]:
     engine = StockfishClient(None, EngineOptions(threads=1, hash_mb=32))
     tmp = Path(tempfile.mkdtemp(prefix="argus-mix-"))
@@ -49,7 +55,8 @@ def run(
     t0 = time.monotonic()
     try:
         for g in range(games):
-            mixer = MixPolicy(level, mix, LearnedMoves(None, store.move_stats), seed=100 + g, natural=True)
+            learned = LearnedMoves(None, store.move_stats, store.struct_move_stats if structure else None)
+            mixer = MixPolicy(level, mix, learned, seed=100 + g, natural=True)
             plain = MovePolicy(opp_level, seed=500 + g, natural=True)
             mix_white = g % 2 == 0
             a = _Side(BotSpec("equilibrado", strength), mixer, mixer.strength.multipv)
@@ -65,11 +72,7 @@ def run(
                 blocks.append({s.value: 0 for s in Source})
             for s, n in mixer.counts.items():
                 blocks[block][s.value] += n
-            # partidas adjudicadas não têm "outcome" no tabuleiro: grava com o resultado declarado
-            if board.outcome(claim_draw=True) is None and result in ("1-0", "0-1", "1/2-1/2"):
-                _record_adjudicated(store, board, result)
-            else:
-                store.record_game(board, chess.WHITE, f"mistura-{strength}", f"normal-{strength}")
+            store.record_game(board, chess.WHITE, f"mistura-{strength}", f"normal-{strength}", result=result)
             for src, vals in mixer.losses.items():
                 losses[src.value] += vals
     finally:
@@ -80,37 +83,13 @@ def run(
         "opp_strength": strength if opp_strength is None else opp_strength,
         "mix": mix.to_dict(),
         "play_time_s": play_time,
+        "structure_learning": structure,
         "mix_score_pct": round(100 * score / games, 1),
         "distinct_openings_6ply": {k: len(v) for k, v in openings.items()},
         "sources_by_quarter": blocks,
         "avg_loss_by_source_cp": {k: round(sum(v) / len(v), 1) if v else None for k, v in losses.items()},
         "seconds": round(time.monotonic() - t0, 1),
     }
-
-
-def _record_adjudicated(store: LearningStore, board: chess.Board, result: str) -> None:
-    """Mesmo registro do ``LearningStore`` para partidas encerradas por adjudicação."""
-    import sqlite3
-
-    replay = board.root()
-    rows = []
-    for mv in board.move_stack[: store.max_plies]:
-        mover = replay.turn
-        if result == "1/2-1/2":
-            w, d, lo = 0, 1, 0
-        elif (result == "1-0") == (mover == chess.WHITE):
-            w, d, lo = 1, 0, 0
-        else:
-            w, d, lo = 0, 0, 1
-        rows.append((replay.epd(), mv.uci(), w, d, lo))
-        replay.push(mv)
-    with sqlite3.connect(store.path) as con:
-        con.executemany(
-            "INSERT INTO lab_moves (position_key, move_uci, wins, draws, losses) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(position_key, move_uci) DO UPDATE SET wins = wins + excluded.wins, "
-            "draws = draws + excluded.draws, losses = losses + excluded.losses",
-            rows,
-        )
 
 
 def main() -> None:
@@ -123,14 +102,23 @@ def main() -> None:
         "--opp-strength", type=int, default=None, help="força do bot sem mistura (padrão: a mesma)"
     )
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--no-structure", action="store_true", help="sem a experiência por estrutura de peões")
     args = ap.parse_args()
     vg, le, re_ = (float(x) for x in args.mix.split(","))
-    res = run(args.games, args.strength, MoveMix(vg, le, re_), args.play_time, args.opp_strength)
+    res = run(
+        args.games,
+        args.strength,
+        MoveMix(vg, le, re_),
+        args.play_time,
+        args.opp_strength,
+        not args.no_structure,
+    )
     print(json.dumps(res, ensure_ascii=False))
     if args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
         opp = args.strength if args.opp_strength is None else args.opp_strength
-        name = f"mix-{args.strength}-{args.mix.replace(',', '-')}-vs{opp}-g{args.games}.json"
+        tag = "-sem-estrutura" if args.no_structure else ""
+        name = f"mix-{args.strength}-{args.mix.replace(',', '-')}-vs{opp}-g{args.games}{tag}.json"
         (args.out / name).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

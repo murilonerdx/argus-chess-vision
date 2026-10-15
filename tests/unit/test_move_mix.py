@@ -163,3 +163,43 @@ def test_make_policy_builds_a_mix_bot_but_not_for_maia_mirror_or_trapper(tmp_pat
     finally:
         trap.close()
     assert make_policy("manual", 50, "equilibrado", mix=MoveMix()) is None
+
+
+def test_structure_experience_generalizes_to_other_positions_with_the_same_pawns(tmp_path) -> None:
+    from argus.chess.move_mix import STRUCTURE_WEIGHT
+    from argus.storage.learning import structure_key
+
+    store = LearningStore(tmp_path / "l.sqlite3")
+    # partida vencida pelas Brancas em que elas jogaram Ce5 com uma certa estrutura de peões
+    won = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 5")
+    won.push_san("Nxe5")
+    store.record_game(won, chess.WHITE, "custom", "custom", result="1-0")  # adjudicada
+    # outra posição (bispo em outra casa, mas a MESMA estrutura de peões) — Ce5 também é legal
+    other = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N2N2/PPPB1PPP/R2QKB1R w KQkq - 0 5")
+    assert structure_key(other) == structure_key(chess.Board(won.root().fen()))
+    assert store.move_stats(other) == {}  # a posição exata nunca foi vista
+    assert store.struct_move_stats(other) == {"f3e5": (1, 0, 0)}
+    learned = LearnedMoves(None, store.move_stats, store.struct_move_stats).learned_moves(other)
+    assert learned["f3e5"][0] == pytest.approx(STRUCTURE_WEIGHT * 1.0)
+    assert "mesma estrutura de peões: 1V 0E 0D" in learned["f3e5"][1]
+    # na posição exata, vale a experiência exata (sem somar a estrutura de novo)
+    exact = LearnedMoves(None, store.move_stats, store.struct_move_stats).learned_moves(won.root())
+    assert exact["f3e5"] == (1.0, "laboratório: 1V 0E 0D")
+    # outra peça para a mesma casa não conta (é outro lance)
+    knight_elsewhere = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N5/PPP1NPPP/R1BQKB1R w KQkq - 0 5")
+    assert "f3e5" not in store.struct_move_stats(knight_elsewhere)
+    assert store.counts()[0] == 1
+    store.clear()
+    assert store.struct_move_stats(other) == {}
+
+
+def test_record_game_accepts_a_declared_result_and_ignores_unfinished(tmp_path) -> None:
+    store = LearningStore(tmp_path / "l.sqlite3")
+    board = chess.Board()
+    board.push_san("e4")
+    store.record_game(board, chess.WHITE, "a", "b")  # sem fim e sem resultado declarado: ignorada
+    assert store.counts() == (0, 0)
+    store.record_game(board, chess.WHITE, "a", "b", result="0-1")
+    assert store.move_stats(chess.Board()) == {"e2e4": (0, 0, 1)}
+    store.record_game(board, chess.WHITE, "a", "b", result="*")
+    assert store.counts()[0] == 1
