@@ -41,6 +41,7 @@ from argus.capture.replay_provider import CallableCapture
 from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveReview
 from argus.chess.fen import FenMetadata
+from argus.chess.move_mix import MixPolicy, MoveMix
 from argus.chess.narration import narrate
 from argus.chess.openings import book_if_ready
 from argus.chess.personality import PERSONALITIES, personality
@@ -276,6 +277,37 @@ class SandboxPage(QWidget):
         self.learn.setEnabled(self.learning is not None)
         self.learn.toggled.connect(self._levels_changed)
         af.addRow(self.learn)
+        mix_cfg = MoveMix.from_dict(self.settings.extra.get("move_mix"))
+        self.mix_on = QCheckBox("Misturar lances: muito bons + aprendidos + razoáveis")
+        self.mix_on.setToolTip(
+            "Vale para o agente e para o adversário Stockfish. A cada lance o bot sorteia a fonte: "
+            "muito bom (perde ≤ 0,25 para o melhor), aprendido (visto em partidas observadas ou que já "
+            "venceu aqui; nunca um erro grave) ou razoável (perde 0,25–1,5: é assim que ele experimenta "
+            "lances novos, e os que dão certo viram aprendidos)."
+        )
+        self.mix_on.setChecked(bool((self.settings.extra.get("move_mix") or {}).get("on", False)))
+        self.mix_on.toggled.connect(self._mix_changed)
+        af.addRow(self.mix_on)
+        mix_row = QHBoxLayout()
+        self.mix_spins: dict[str, QSpinBox] = {}
+        for key, label, value in (
+            ("very_good", "Muito bons", mix_cfg.very_good),
+            ("learned", "Aprendidos", mix_cfg.learned),
+            ("reasonable", "Razoáveis", mix_cfg.reasonable),
+        ):
+            spin = QSpinBox()
+            spin.setRange(0, 100)
+            spin.setSuffix("%")
+            spin.setValue(round(value))
+            spin.setToolTip(f"Peso dos lances {label.lower()} (os pesos são normalizados)")
+            spin.valueChanged.connect(self._mix_changed)
+            mix_row.addWidget(QLabel(label))
+            mix_row.addWidget(spin)
+            self.mix_spins[key] = spin
+        mix_host = QWidget()
+        mix_host.setLayout(mix_row)
+        mix_row.setContentsMargins(0, 0, 0, 0)
+        af.addRow(mix_host)
         self.agent_controls = StartStopControl(start_text="Ativar agente")
         self.agent_controls.startRequested.connect(self.start_agent)
         self.agent_controls.pauseRequested.connect(sessions.pause)
@@ -382,6 +414,18 @@ class SandboxPage(QWidget):
             result, _winner = self.game.outcome()  # inclui derrota por tempo
             self._finished.append((board, agent_color, result))
 
+    def _mix(self) -> MoveMix | None:
+        if not self.mix_on.isChecked():
+            return None
+        return MoveMix(*(float(self.mix_spins[k].value()) for k in ("very_good", "learned", "reasonable")))
+
+    def _mix_changed(self, *_: object) -> None:
+        cfg = {k: spin.value() for k, spin in self.mix_spins.items()}
+        self.settings.extra["move_mix"] = {"on": self.mix_on.isChecked(), **cfg}
+
+    def _experience(self) -> object:
+        return self.learning.move_stats if self.learning is not None else None
+
     def _observed_only(self) -> bool:
         return bool(self.settings.extra.get("observed_only", False))
 
@@ -450,12 +494,26 @@ class SandboxPage(QWidget):
             if self.learning is not None:
                 try:
                     self.learning.record_game(
-                        board, agent_color, agent_key, opp_key, acpl, learn=self.learn.isChecked()
+                        board,
+                        agent_color,
+                        agent_key,
+                        opp_key,
+                        acpl,
+                        # com a mistura, a experiência é a fonte dos lances "aprendidos"
+                        learn=self.learn.isChecked() or self.mix_on.isChecked(),
                     )
                 except Exception:
                     log.exception("Falha ao registrar partida do laboratório")
             summary = summarize(reviews, result)
             lines = list(summary.lines)
+            for who, pol in (
+                ("Agente", self._agent_policy),
+                ("Adversário", getattr(self.opponent, "policy", None)),
+            ):
+                if isinstance(pol, MixPolicy):
+                    if mixed := pol.summary():
+                        lines.append(f"{who} — {mixed}")
+                    pol.reset_counts()  # cada partida mostra a própria mistura
             try:
                 lines += self._record_progress(board, agent_color, agent_score, reviews, analyses)
             except Exception:
@@ -672,9 +730,13 @@ class SandboxPage(QWidget):
             )
         book = book_if_ready()
         named = book.name_of(board) if book is not None else None
-        self.narration.setText(
-            narrate(before, last, review, pers, self._narr_rng, named.label() if named else None)
-        )
+        text = narrate(before, last, review, pers, self._narr_rng, named.label() if named else None)
+        policy = self._agent_policy if mover_is_agent else getattr(self.opponent, "policy", None)
+        choice = getattr(policy, "last_choice", None) if self.agent_running else None
+        if choice is not None and choice.source and choice.move == last:
+            text += f" [lance {choice.source}]"
+            self.narration.setToolTip(choice.note or f"Fonte do lance: {choice.source}")
+        self.narration.setText(text)
 
     def _poll(self) -> None:
         self._tick_clock()
@@ -818,6 +880,8 @@ class SandboxPage(QWidget):
                 rival=self.progress,
                 clock=self.game.remaining,
                 observed_only=self._observed_only(),
+                mix=self._mix(),
+                experience=self._experience(),
             )
             self._agent_policy = policy
             self.sessions.start(
@@ -858,6 +922,8 @@ class SandboxPage(QWidget):
             self.learn,
             self.start_kind,
             self.time_ctrl,
+            self.mix_on,
+            *self.mix_spins.values(),
         ]
 
     def _start_opponent(self) -> None:
@@ -876,6 +942,8 @@ class SandboxPage(QWidget):
                 openings=bot_openings(self._observed_only()),
                 clock=self.game.remaining,
                 observed_only=self._observed_only(),
+                mix=self._mix(),
+                experience=self._experience(),
             )
             client = StockfishClient(
                 self.settings.stockfish_path or None,

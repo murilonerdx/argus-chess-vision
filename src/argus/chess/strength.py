@@ -122,10 +122,14 @@ class MoveChoice:
     loss_cp: int
     candidates: tuple[Candidate, ...]
     learned: bool  # o histórico influenciou os pesos
+    source: str = ""  # mistura de lances: "muito bom" / "aprendido" / "razoável" (``move_mix``)
+    note: str = ""  # de onde veio um lance aprendido (ex.: "visto 3× em partidas observadas")
 
     def describe(self, board: chess.Board) -> str:
         san = board.san(self.move)
-        extra = " · histórico de partidas considerado" if self.learned else ""
+        extra = " · histórico de partidas considerado" if self.learned and not self.source else ""
+        if self.source:
+            extra += f" · lance {self.source}" + (f" ({self.note})" if self.note else "")
         if self.loss_cp < 0:
             return f"{san} (lance fora das linhas calculadas{extra})"
         if self.loss_cp == 0:

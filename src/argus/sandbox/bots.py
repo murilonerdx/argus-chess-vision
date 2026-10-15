@@ -92,10 +92,15 @@ def make_policy(
     seed: int | None = None,
     observed_only: bool = False,
     observation: Any = None,
+    mix: Any = None,
+    experience: Any = None,
 ) -> Any:
     """MovePolicy (Stockfish), MirrorPolicy (espelho) ou MaiaPolicy. ``manual``/``skill`` não têm política.
 
     ``observation``: ``ObservationStore`` (criado sob demanda) para espelhos e ``observed_only``.
+    ``mix``: ``move_mix.MoveMix`` — bots do Stockfish (sem Armadilheiro/espelho) passam a misturar
+    lances muito bons, aprendidos (observados + ``experience``, ex.: ``LearningStore.move_stats``) e
+    razoáveis.
     """
     if key in (MANUAL_KEY, SKILL_KEY):
         return None
@@ -110,7 +115,11 @@ def make_policy(
                 f"Ainda não há perfil de {player}: estude as partidas observadas na página Aprendizado."
             )
         return MirrorPolicy(
-            profile, ObservedBook(observation.replies_of(player), player), seed=seed, natural=natural, clock=clock
+            profile,
+            ObservedBook(observation.replies_of(player), player),
+            seed=seed,
+            natural=natural,
+            clock=clock,
         )
     if key.startswith("maia-"):
         from argus.chess.maia import MaiaClient, MaiaPolicy
@@ -142,6 +151,29 @@ def make_policy(
             natural=natural,
             clock=clock,
             human_model=human,
+        )
+    if mix is not None:
+        from argus.chess.move_mix import LearnedMoves, MixPolicy
+
+        if observation is None:
+            from argus.storage.observation_store import ObservationStore
+
+            try:
+                observation = ObservationStore()
+            except Exception:
+                observation = None
+        learned = LearnedMoves(observation.replies_of(None) if observation is not None else None, experience)
+        return MixPolicy(
+            strength,
+            mix,
+            learned,
+            seed=seed,
+            personality=pers,
+            book=book,
+            openings=openings,
+            rival=rival,
+            natural=natural,
+            clock=clock,
         )
     return MovePolicy(
         strength,
