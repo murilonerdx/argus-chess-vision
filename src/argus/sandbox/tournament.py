@@ -1,6 +1,7 @@
 """Partidas bot × bot (sem visão) e torneio entre personalidades, com classificação e rating.
 
-Cada bot = personalidade + força (0–100) ou uma rede Maia. As partidas usam a mesma política dos
+Cada bot = personalidade + força (0–100), uma rede Maia ou um espelho aprendido por observação
+(``espelho:<jogador>``, força do perfil). As partidas usam a mesma política dos
 bots do laboratório; o Stockfish é compartilhado (uma análise MultiPV por lance; o Armadilheiro faz
 também a sua busca curta de chances práticas com ele).
 """
@@ -17,6 +18,7 @@ from dataclasses import dataclass, field
 import chess
 
 from argus.chess.analysis import AnalysisProfile
+from argus.chess.observation import mirror_player
 from argus.chess.openings import OpeningBook
 from argus.chess.personality import personality
 from argus.chess.stockfish_client import StockfishClient
@@ -37,11 +39,20 @@ class BotSpec:
     def name(self) -> str:
         if self.maia is not None:
             return f"Maia {self.maia}"
+        if (player := mirror_player(self.personality)) is not None:
+            return f"Espelho: {player}"  # a força vem do perfil aprendido
         return f"{personality(self.personality).label} {self.strength}"
 
     @property
     def default_rating(self) -> float:
-        return float(self.maia) if self.maia is not None else initial_bot_rating(self.strength)
+        if self.maia is not None:
+            return float(self.maia)
+        if (player := mirror_player(self.personality)) is not None:
+            from argus.storage.observation_store import ObservationStore
+
+            prof = ObservationStore().profile(player)
+            return prof.rating if prof is not None else initial_bot_rating(self.strength)
+        return initial_bot_rating(self.strength)
 
 
 class _Policy:
@@ -63,6 +74,14 @@ class _Policy:
             self.maia_client = MaiaClient(spec.maia)
             self.policy: object = MaiaPolicy(self.maia_client, seed=seed)
             self.multipv = 1
+        elif mirror_player(spec.personality) is not None:
+            from argus.sandbox.bots import make_policy
+
+            mirror: MovePolicy = make_policy(
+                "custom", spec.strength, spec.personality, natural=True, seed=seed
+            )
+            self.policy = mirror
+            self.multipv = max(1, mirror.strength.multipv)
         else:
             pers = personality(spec.personality)
             strength = strength_from_value(spec.strength)

@@ -585,6 +585,7 @@ class MainWindow(QMainWindow):
         self.planner.shutdown()
         self.play.shutdown()
         self.analysis.shutdown()
+        self.learning.shutdown()  # depois de sessions.stop(): pode ter disparado um estudo
         if self._hotkey is not None:
             self._hotkey.stop()
         self.shortcuts.stop_globals()

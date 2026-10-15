@@ -380,6 +380,11 @@ class LearningPage(QWidget):
             self.store.delete_player(player)
             self.refresh()
 
+    def shutdown(self) -> None:
+        """Fecha o app: interrompe o estudo (a partida pela metade volta a ficar pendente)."""
+        self.service.stop()
+        self.service.wait(5.0)
+
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self.refresh()
