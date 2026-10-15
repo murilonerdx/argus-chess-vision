@@ -50,6 +50,7 @@ from argus.ui.pages.monitor_page import MonitorPage
 from argus.ui.pages.other_pages import BenchmarkPage, EnginePage, HistoryPage, HomePage, SettingsPage
 from argus.ui.pages.planner_page import PlannerPage
 from argus.ui.pages.play_page import PlayPage
+from argus.ui.pages.repertoire_page import RepertoirePage
 from argus.ui.pages.sandbox_page import SandboxPage
 from argus.ui.pages.vision_page import VisionPage
 from argus.ui.session_manager import SessionManager
@@ -64,6 +65,7 @@ PAGES = [
     ("sandbox", "Laboratório", "sandbox"),
     ("play", "Jogar & Treinar", "trophy"),
     ("analysis", "Análise", "analysis"),
+    ("repertoire", "Repertório", "repertoire"),
     ("learning", "Aprendizado", "learn"),
     ("vision", "Visão", "eye"),
     ("engine", "Motor", "engine"),
@@ -130,6 +132,7 @@ class MainWindow(QMainWindow):
         self.sandbox = SandboxPage(self.sessions)
         self.play = PlayPage(self.sessions)
         self.analysis = AnalysisPage(self.sessions)
+        self.repertoire = RepertoirePage(self.sessions)
         self.learning = LearningPage(services.settings)
         self.learning.playAgainst.connect(self._play_mirror)
         self.vision = VisionPage(services)
@@ -137,15 +140,16 @@ class MainWindow(QMainWindow):
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
         self.settings_page = SettingsPage(services, fixed_keys=fixed_shortcuts(len(PAGES)))
-        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.analysis, self.learning,
-                     self.vision, self.engine, self.history, self.bench, self.settings_page):  # fmt: skip
+        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.analysis, self.repertoire,
+                     self.learning, self.vision, self.engine, self.history, self.bench,
+                     self.settings_page):  # fmt: skip
             inner = QWidget()
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
             lay.addWidget(page)
-            if page in (self.sandbox, self.planner):
+            if page in (self.sandbox, self.planner, self.repertoire):
                 # O tabuleiro observado pela tela nunca pode ficar fora da área visível por rolagem;
-                # apenas o painel lateral do laboratório rola.
+                # apenas o painel lateral do laboratório rola (o Repertório faz o mesmo).
                 self.stack.addWidget(inner)
                 continue
             wrap = QScrollArea()  # telas pequenas/alto DPI: rola em vez de forçar janela enorme
@@ -181,7 +185,7 @@ class MainWindow(QMainWindow):
 
         for seq in ("F12", "Ctrl+Shift+X", "Ctrl+."):
             QShortcut(QKeySequence(seq), self, self.emergency_stop, Qt.ShortcutContext.ApplicationShortcut)
-        for i in range(len(PAGES)):
+        for i in range(min(len(PAGES), 9)):  # Ctrl+1..9 (os mesmos de ``fixed_shortcuts``)
             QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda i=i: self.nav.setCurrentRow(i))
 
         # ------------------------------------- achar tabuleiro, vigia, atalhos, paleta
@@ -213,6 +217,8 @@ class MainWindow(QMainWindow):
             self.home.refresh()
         if PAGES[row][0] == "play":
             self.play.refresh()
+        if PAGES[row][0] == "repertoire":
+            self.repertoire.refresh()
 
     def _play_mirror(self, key: str) -> None:
         """Página Aprendizado → Laboratório com o espelho como adversário."""
@@ -585,6 +591,7 @@ class MainWindow(QMainWindow):
         self.planner.shutdown()
         self.play.shutdown()
         self.analysis.shutdown()
+        self.repertoire.shutdown()
         self.learning.shutdown()  # depois de sessions.stop(): pode ter disparado um estudo
         if self._hotkey is not None:
             self._hotkey.stop()
