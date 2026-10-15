@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal
 
 from argus.bootstrap import Services
 from argus.capture.base import ThreadedCapture
+from argus.chess.coach import MoveReview
 from argus.chess.pgn import board_to_pgn
 from argus.chess.plan import Plan
 from argus.chess.stockfish_client import StockfishClient
@@ -235,3 +236,33 @@ class SessionManager(QObject):
                 self.bridge.message.emit("info", f"{n} exercício(s) dos seus erros em Jogar & Treinar")
         except Exception:
             log.exception("Falha ao registrar exercícios")
+        self._observe_players(board, ctrl.my_color, dict(ctrl.reviews))
+
+    def _observe_players(
+        self, board: chess.Board, my_color: chess.Color, reviews: dict[int, MoveReview]
+    ) -> None:
+        """Aprendizado por observação: guarda a partida para os DOIS jogadores (você e o adversário,
+        pelo nome digitado no Monitor) e estuda em segundo plano. O que se aprende só é usado no
+        Laboratório (espelhos) e nos treinos — nunca como dica durante a partida."""
+        extra = self.services.settings.extra
+        if not extra.get("observe_learn", True):
+            return
+        try:
+            from argus.chess.observation import OPPONENTS, YOU
+            from argus.storage.observation_store import ObservationStore
+
+            store = ObservationStore()
+            opponent = str(extra.get("observe_opponent", "")).strip() or OPPONENTS
+            added = store.add_game(board, my_color, YOU, "Monitor", reviews, opponent=opponent)
+            added_opp = store.add_game(board, not my_color, opponent, "Monitor", reviews, opponent=YOU)
+            if added is None and added_opp is None:
+                return
+            self.bridge.message.emit(
+                "info", f"Aprendendo com a partida: você e {opponent} (veja a página Aprendizado)"
+            )
+            if extra.get("observe_auto_study", True):
+                from argus.ui.study_service import study_service
+
+                study_service(self.services.settings).start()
+        except Exception:
+            log.exception("Falha ao registrar a partida observada")

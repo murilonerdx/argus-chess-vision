@@ -124,6 +124,23 @@ class MonitorPage(QWidget):
         self.watch_lbl = QLabel("")
         self.watch_lbl.setObjectName("Muted")
         watch_row.addWidget(self.watch_lbl, 1)
+        extra = sessions.services.settings.extra
+        self.learn_cb = QCheckBox("Aprender com a partida")
+        self.learn_cb.setChecked(bool(extra.get("observe_learn", True)))
+        self.learn_cb.setToolTip(
+            "Ao terminar, guarda os lances dos DOIS lados (você e o adversário) e estuda em segundo plano "
+            "para criar espelhos no Laboratório. Nada aprendido aparece aqui durante a partida."
+        )
+        self.learn_cb.toggled.connect(lambda on: extra.__setitem__("observe_learn", on))
+        watch_row.addWidget(self.learn_cb)
+        self.opponent_edit = QLineEdit(str(extra.get("observe_opponent", "")))
+        self.opponent_edit.setPlaceholderText("Nome do adversário (opcional)")
+        self.opponent_edit.setMaximumWidth(220)
+        self.opponent_edit.setToolTip(
+            "Os lances do outro lado são aprendidos com este nome (vazio = 'Adversários')"
+        )
+        self.opponent_edit.textChanged.connect(lambda t: extra.__setitem__("observe_opponent", t.strip()))
+        watch_row.addWidget(self.opponent_edit)
         root.addLayout(watch_row)
 
         # -------------------------------------------- treinador (sua cor / sua vez)

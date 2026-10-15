@@ -14,7 +14,7 @@ import chess
 import chess.pgn
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
-from PySide6.QtGui import QRegion
+from PySide6.QtGui import QRegion, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -57,7 +57,16 @@ from argus.domain.types import EngineAnalysis, Orientation, Region
 from argus.execution.coordinate_transform import build_mapping
 from argus.execution.local_sandbox import LocalSandboxExecutor
 from argus.orchestrator.controller import SessionMode
-from argus.sandbox.bots import CUSTOM_KEY, bot_name, close_policy, level_options, level_value, make_policy
+from argus.sandbox.bots import (
+    CUSTOM_KEY,
+    bot_name,
+    bot_openings,
+    close_policy,
+    level_options,
+    level_value,
+    make_policy,
+    mirror_options,
+)
 from argus.sandbox.clock import STARTS, TIME_CONTROLS, fmt_clock, start_board
 from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.opponent import StockfishOpponent
@@ -94,6 +103,20 @@ def _slider(value: int) -> QSlider:
     sl.setValue(value)
     sl.setPageStep(5)
     return sl
+
+
+def _fill_personalities(combo: QComboBox, current: str) -> None:
+    """Personalidades fixas + espelhos aprendidos por observação (``espelho:<jogador>``)."""
+    combo.blockSignals(True)
+    combo.clear()
+    for key, pers in PERSONALITIES.items():
+        combo.addItem(pers.label, key)
+        combo.setItemData(combo.count() - 1, pers.description, Qt.ItemDataRole.ToolTipRole)
+    for label, key, tip in mirror_options():
+        combo.addItem(label, key)
+        combo.setItemData(combo.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+    combo.setCurrentIndex(max(0, combo.findData(current)))
+    combo.blockSignals(False)
 
 
 class SandboxPage(QWidget):
@@ -168,14 +191,7 @@ class SandboxPage(QWidget):
         self.opp_strength_lbl = QLabel("")
         gf.addRow(self.opp_strength_lbl, self.opp_strength)
         self.opp_pers = QComboBox()
-        for key, pers in PERSONALITIES.items():
-            self.opp_pers.addItem(pers.label, key)
-            self.opp_pers.setItemData(
-                self.opp_pers.count() - 1, pers.description, Qt.ItemDataRole.ToolTipRole
-            )
-        self.opp_pers.setCurrentIndex(
-            max(0, self.opp_pers.findData(self.settings.sandbox_opponent_personality))
-        )
+        _fill_personalities(self.opp_pers, self.settings.sandbox_opponent_personality)
         self.opp_pers.currentIndexChanged.connect(self._levels_changed)
         gf.addRow("Estilo do adv.", self.opp_pers)
         self.skill = QSpinBox()
@@ -229,14 +245,7 @@ class SandboxPage(QWidget):
         self.agent_strength_lbl = QLabel("")
         af.addRow(self.agent_strength_lbl, self.agent_strength)
         self.agent_pers = QComboBox()
-        for key, pers in PERSONALITIES.items():
-            self.agent_pers.addItem(pers.label, key)
-            self.agent_pers.setItemData(
-                self.agent_pers.count() - 1, pers.description, Qt.ItemDataRole.ToolTipRole
-            )
-        self.agent_pers.setCurrentIndex(
-            max(0, self.agent_pers.findData(self.settings.sandbox_agent_personality))
-        )
+        _fill_personalities(self.agent_pers, self.settings.sandbox_agent_personality)
         self.agent_pers.currentIndexChanged.connect(self._levels_changed)
         af.addRow("Personalidade", self.agent_pers)
         self.natural = QCheckBox("Jogo natural")
@@ -373,6 +382,54 @@ class SandboxPage(QWidget):
             result, _winner = self.game.outcome()  # inclui derrota por tempo
             self._finished.append((board, agent_color, result))
 
+    def _observed_only(self) -> bool:
+        return bool(self.settings.extra.get("observed_only", False))
+
+    def _observe_you(
+        self, board: chess.Board, human: chess.Color, reviews: dict[int, MoveReview], opponent: str
+    ) -> None:
+        """Seus lances no laboratório também ensinam o seu espelho (estudo em segundo plano)."""
+        if not self.settings.extra.get("observe_learn", True):
+            return
+        try:
+            from argus.chess.observation import YOU
+            from argus.storage.observation_store import ObservationStore
+            from argus.ui.study_service import study_service
+
+            added = ObservationStore().add_game(board, human, YOU, "Laboratório", reviews, opponent=opponent)
+            if added is not None and self.settings.extra.get("observe_auto_study", True):
+                study_service(self.settings).start()
+        except Exception:
+            log.exception("Falha ao registrar a partida para o aprendizado")
+
+    def refresh_mirrors(self) -> None:
+        """Atualiza os espelhos nos combos (novos perfis); não mexe durante uma partida do agente."""
+        if self.agent_running:
+            return
+        _fill_personalities(self.agent_pers, str(self.agent_pers.currentData()))
+        _fill_personalities(self.opp_pers, str(self.opp_pers.currentData()))
+
+    def use_mirror_opponent(self, key: str) -> bool:
+        """Página Aprendizado: o espelho vira o adversário (bot Stockfish com nível personalizado)."""
+        if self.agent_running:
+            self.agent_msg.setText("Pare a partida do agente para trocar o adversário.")
+            return False
+        self.refresh_mirrors()
+        idx = self.opp_pers.findData(key)
+        if idx < 0:
+            return False
+        self.opp_kind.setCurrentIndex(0)
+        if str(self.opp_level.currentData()) in ("super", SKILL_KEY) or str(
+            self.opp_level.currentData()
+        ).startswith("maia"):
+            self.opp_level.setCurrentIndex(max(0, self.opp_level.findData(CUSTOM_KEY)))
+        self.opp_pers.setCurrentIndex(idx)
+        return True
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.refresh_mirrors()
+
     def _agent_value(self) -> int:
         return level_value(str(self.agent_level.currentData()), self.agent_strength.value())
 
@@ -432,6 +489,7 @@ class SandboxPage(QWidget):
                 board, human, name, initial_bot_rating(self._agent_value()), reviews, worst
             )
             self.progress.record_human_moves(board, human, reviews)
+            self._observe_you(board, human, reviews, name)
             n = self.progress.add_puzzles_from_game(board, reviews, analyses, human, "laboratório")
             you, _ = self.progress.rating("Você")
             out.append(f"Seu rating local: {you:.0f}")
@@ -756,9 +814,10 @@ class SandboxPage(QWidget):
                 str(self.agent_pers.currentData()),
                 natural=self.natural.isChecked(),
                 book=book,
-                openings=book_if_ready(),
+                openings=bot_openings(self._observed_only()),
                 rival=self.progress,
                 clock=self.game.remaining,
+                observed_only=self._observed_only(),
             )
             self._agent_policy = policy
             self.sessions.start(
@@ -814,8 +873,9 @@ class SandboxPage(QWidget):
                 self.opp_strength.value(),
                 str(self.opp_pers.currentData()),
                 natural=True,
-                openings=book_if_ready(),
+                openings=bot_openings(self._observed_only()),
                 clock=self.game.remaining,
+                observed_only=self._observed_only(),
             )
             client = StockfishClient(
                 self.settings.stockfish_path or None,

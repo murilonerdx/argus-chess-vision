@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 
 MODEL_YOU = "voce"
 MODEL_BOOK = "livro"
+MODEL_OBSERVED = "obs:"  # + nome do jogador observado (aprendizado por observação)
 TRAP_COLOR = "#ffcc00"  # distinto das cores dos candidatos
 MISTAKE_COLOR = "#f0564f"
 SIDE_MINE, SIDE_OPPONENT = 0, 1
@@ -59,6 +60,14 @@ def model_options() -> list[tuple[str, str]]:
     opts = [(f"Maia {r} (humanos ~{r})", f"maia-{r}") for r in available_ratings()]
     opts.append(("Você (seus lances + Maia/livro)", MODEL_YOU))
     opts.append(("Livro de aberturas", MODEL_BOOK))
+    try:
+        from argus.storage.observation_store import ObservationStore
+
+        for summary in ObservationStore().players():
+            if summary.positions:
+                opts.append((f"{summary.player} (só o observado)", MODEL_OBSERVED + summary.player))
+    except Exception:
+        log.exception("Falha ao listar jogadores observados")
     return opts
 
 
@@ -124,7 +133,8 @@ class TrapsPanel(QGroupBox):
         self.model_cb.setToolTip(
             "Modelo humano das respostas. Maia: redes treinadas com partidas de pessoas daquele rating "
             "no Lichess. Você: seus lances registrados pelo ARGUS misturados com Maia/livro. Livro: "
-            "popularidade das linhas nomeadas (só na teoria). Se o modelo não conhece a posição, o "
+            "popularidade das linhas nomeadas (só na teoria). 'Só o observado': os lances que o ARGUS viu "
+            "aquele jogador fazer (página Aprendizado). Se o modelo não conhece a posição, o "
             "motor estima as respostas (marcado no texto)."
         )
         row2.addWidget(self.model_cb, 1)
@@ -166,6 +176,12 @@ class TrapsPanel(QGroupBox):
         if model is None:
             if key.startswith("maia-"):
                 model = MaiaModel(int(key.split("-")[1]))
+            elif key.startswith(MODEL_OBSERVED):
+                from argus.chess.observation import ObservedModel
+                from argus.storage.observation_store import ObservationStore
+
+                player = key[len(MODEL_OBSERVED) :]
+                model = ObservedModel(ObservationStore().replies_of(player), player)
             elif key == MODEL_YOU:
                 store = self._progress_store()
                 if store is not None:

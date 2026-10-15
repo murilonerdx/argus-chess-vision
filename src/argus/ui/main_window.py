@@ -45,6 +45,7 @@ from argus.ui.dialogs.metadata_dialog import MetadataDialog
 from argus.ui.hotkeys import GlobalHotkey
 from argus.ui.icons import icon
 from argus.ui.pages.analysis_page import AnalysisPage
+from argus.ui.pages.learning_page import LearningPage
 from argus.ui.pages.monitor_page import MonitorPage
 from argus.ui.pages.other_pages import BenchmarkPage, EnginePage, HistoryPage, HomePage, SettingsPage
 from argus.ui.pages.planner_page import PlannerPage
@@ -63,6 +64,7 @@ PAGES = [
     ("sandbox", "Laboratório", "sandbox"),
     ("play", "Jogar & Treinar", "trophy"),
     ("analysis", "Análise", "analysis"),
+    ("learning", "Aprendizado", "learn"),
     ("vision", "Visão", "eye"),
     ("engine", "Motor", "engine"),
     ("history", "Histórico", "history"),
@@ -128,13 +130,15 @@ class MainWindow(QMainWindow):
         self.sandbox = SandboxPage(self.sessions)
         self.play = PlayPage(self.sessions)
         self.analysis = AnalysisPage(self.sessions)
+        self.learning = LearningPage(services.settings)
+        self.learning.playAgainst.connect(self._play_mirror)
         self.vision = VisionPage(services)
         self.engine = EnginePage(services)
         self.history = HistoryPage(store)
         self.bench = BenchmarkPage()
         self.settings_page = SettingsPage(services, fixed_keys=fixed_shortcuts(len(PAGES)))
-        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.analysis, self.vision, self.engine,
-                     self.history, self.bench, self.settings_page):  # fmt: skip
+        for page in (self.home, self.monitor, self.planner, self.sandbox, self.play, self.analysis, self.learning,
+                     self.vision, self.engine, self.history, self.bench, self.settings_page):  # fmt: skip
             inner = QWidget()
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(18, 14, 18, 14)
@@ -209,6 +213,11 @@ class MainWindow(QMainWindow):
             self.home.refresh()
         if PAGES[row][0] == "play":
             self.play.refresh()
+
+    def _play_mirror(self, key: str) -> None:
+        """Página Aprendizado → Laboratório com o espelho como adversário."""
+        if self.sandbox.use_mirror_opponent(key):
+            self.goto("sandbox")
 
     def goto(self, key: str) -> None:
         self.nav.setCurrentRow([k for k, _, _ in PAGES].index(key))
