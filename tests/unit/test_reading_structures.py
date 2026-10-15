@@ -1,5 +1,5 @@
-"""Leitura da partida: estruturas de peões (positivos e negativos), peões fracos/passados, casas
-fortes, colunas abertas e saída da teoria (FENs e partidas reais)."""
+"""Leitura da partida: estruturas de peões (positivos e negativos), planos sem avanços já feitos ou
+bloqueados, peões fracos/passados, casas fortes, colunas abertas e saída da teoria (FENs e partidas reais)."""
 
 from __future__ import annotations
 
@@ -70,6 +70,11 @@ STRUCTURES = [
     ("rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/3BP3/PPP3PP/RNBQK1NR b KQkq - 0 4", "stonewall", chess.WHITE),
     ("r1bqk2r/ppp2ppp/2n2n2/2b5/2B5/5N2/PPP2PPP/RNBQ1RK1 w kq - 0 7", "open_center", None),
     (chess.STARTING_FEN, "symmetric", None),
+    (
+        "r1bqkb1r/ppp2ppp/1nn5/4p3/8/2N2NP1/PP1PPPBP/R1BQK2R w KQkq - 2 7",
+        "open_sicilian",
+        chess.BLACK,
+    ),  # Inglesa, Dragão invertido (1.c4 e5 … cxd5 Nxd5)
 ]
 
 NEGATIVES = [
@@ -88,6 +93,14 @@ NEGATIVES = [
     ("rnbqkb1r/ppp2ppp/4pn2/3p4/3P4/3BP3/PPP2PPP/RNBQK1NR b KQkq - 0 4", "stonewall"),  # sem f4
     (chess.STARTING_FEN, "open_center"),
     ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "symmetric"),
+    # aberturas de d4 com …dxc4 e recaptura de peça: é o d4 contra o e6, não uma Siciliana
+    ("rnbqkb1r/1pp2ppp/p3pn2/8/2BP4/4PN2/PP3PPP/RNBQ1RK1 b kq - 1 6", "open_sicilian"),  # QGA
+    ("r2q1rk1/pp1n1ppp/2p1pn2/5b2/PbBP4/2N1PN2/1P2QPPP/R1B2RK1 w - - 5 10", "open_sicilian"),  # Eslava
+    ("rn1q1rk1/1bp1bppp/p3pn2/1p6/3P4/5NP1/PPQ1PPBP/RNB2RK1 w - - 2 10", "open_sicilian"),  # Catalã aberta
+    ("rnbq1rk1/pp3ppp/4pn2/2p5/1bBP4/2N1PN2/PP3PPP/R1BQ1RK1 b - - 0 8", "open_sicilian"),  # Nimzo Rubinstein
+    ("rnbqk2r/pp1p1ppp/4pn2/8/1bPN4/2N5/PP2PPPP/R1BQKB1R w KQkq - 2 6", "open_sicilian"),  # Inglesa simétrica
+    # c4/d4 contra c6/d5: colunas c e d fechadas, os peões não estão "pendentes"
+    ("r1bq1rk1/pp3ppp/2p2n2/3p4/2PP4/5N2/P4PPP/R2Q1RK1 w - - 0 1", "hanging"),
 ]
 
 
@@ -122,13 +135,45 @@ def test_structure_plans_are_mirrored_for_black():
     assert "casa forte e4" in sw_w.plans[1].text and "casa forte e5" in sw_b.plans[1].text
 
 
+def _struct(fen: str, key: str):
+    return next(s for s in detect_structures(chess.Board(fen)) if s.key == key)
+
+
 def test_kid_and_french_plans():
-    kid = detect_structures(chess.Board(STRUCTURES[8][0]))[0]
+    kid = _struct("r1bq1rk1/ppp1npbp/3p1np1/3Pp3/2P1P3/2N2N2/PP2BPPP/R1BQ1RK1 w - - 1 9", "kid_center")
+    # o peão já está em c4: o avanço que falta é c4–c5 (da casa atual)
     assert kid.plans[0].wing == "dama" and "c4–c5" in kid.plans[0].text
     assert kid.plans[1].wing == "rei" and "…f5" in kid.plans[1].text
-    fr = detect_structures(chess.Board(STRUCTURES[7][0]))[0]
+    # Francesa logo depois de 3.e5: …c5 e …f6 ainda por jogar
+    fr = _struct("rnbqkbnr/ppp2ppp/4p3/3pP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq - 0 3", "french_chain")
     assert fr.plans[0].wing == "rei" and "f4–f5" in fr.plans[0].text
-    assert "…c5" in fr.plans[1].text and "…f6" in fr.plans[1].text
+    assert "…c5 na base" in fr.plans[1].text and "…f6 na ponta" in fr.plans[1].text
+    # com …c5 já jogado (FEN da tabela), o plano não sugere …c5 de novo
+    fr2 = _struct(STRUCTURES[7][0], "french_chain")
+    assert "…c5" not in fr2.plans[1].text and "…c5" not in fr2.plans[1].key
+    assert "…f6 na ponta" in fr2.plans[1].text
+
+
+def test_plans_omit_pawn_pushes_already_played_or_blocked():
+    # Stonewall holandês: o c4 das Brancas está no tabuleiro desde o lance 2 — "romper com c4" sai
+    dutch = _struct("rnb2rk1/pp2q1pp/2pbpn2/3p1p2/2PP4/1P3NP1/PB2PPBP/RN1Q1RK1 w - - 3 9", "stonewall")
+    white = dutch.plans[1]
+    assert white.color == chess.WHITE and "romper" not in white.text and "c4" not in white.key
+    assert "casa forte e5" in white.text and white.key == "Ne5"
+    # Benoni Tcheca: c5 ocupado por peão preto — nada de c4–c5; a ala da dama abre com b4/a4
+    benoni = _struct("rnbqk2r/pp2bppp/3p1n2/2pPp3/2P1P3/2N5/PP3PPP/R1BQKBNR w KQkq - 1 6", "kid_center")
+    assert "c5" not in benoni.plans[0].text and "c5" not in benoni.plans[0].key
+    assert benoni.plans[0].text == "Jogar na ala da dama (b4, Nc4, a4) para abrir linhas"
+    assert benoni.plans[0].key == "b4"
+    # Carlsbad: com b4 já jogado o plano fala do avanço que falta (b4–b5); depois de b5, só bxc6
+    after_b4 = _struct("r1bq1rk1/pp1nbppp/2p2n2/3p2B1/1P1P4/2NBP3/P1Q2PPP/R3K1NR b KQ - 0 9", "carlsbad")
+    assert "Ataque de minoria: b4–b5 e bxc6" in after_b4.plans[0].text
+    after_b5 = _struct("r1bq1rk1/p2nbppp/2p2n2/1P1p2B1/3P4/2NBP3/P1Q2PPP/R3K1NR b KQ - 0 10", "carlsbad")
+    assert after_b5.plans[0].text.startswith("Ataque de minoria: bxc6 para deixar um peão fraco em c6")
+    assert "b4–b5" not in after_b5.plans[0].text
+    # espelhado: Carlsbad invertida das Pretas mantém "…b5–b4" enquanto o peão está em b7
+    rev = _struct(STRUCTURES[4][0], "carlsbad")
+    assert "…b5–b4" in rev.plans[0].text and rev.plans[0].key == "…b5–b4"
 
 
 # --------------------------------------------------------------------- peões

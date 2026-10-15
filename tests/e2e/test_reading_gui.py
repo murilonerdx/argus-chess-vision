@@ -1,5 +1,6 @@
 """Painel "Leitura da partida" (offscreen): seções recolhíveis, limite de ~4 leituras/s com
-análises parciais, e o painel no Monitor (partida acompanhada) e no Planejador (linha planejada)."""
+análises parciais, início do acompanhamento no meio da partida, e o painel no Monitor (partida
+acompanhada) e no Planejador (linha planejada)."""
 
 from __future__ import annotations
 
@@ -100,6 +101,27 @@ def test_reading_panel_sections_collapse_and_throttle(qgui):
     assert MIN_INTERVAL_S <= 0.25
     panel.set_reading(None)
     assert panel.reading is None and panel.texts() == []
+
+
+def test_reading_panel_says_when_tracking_started_mid_game(qgui):
+    from argus.ui.components.reading_panel import ReadingPanel
+
+    panel = ReadingPanel()
+    panel.resize(420, 600)
+    panel.show()
+    # Monitor ligado no lance 10 (raiz sem pilha), depois dois lances de cada lado
+    board = chess.Board("r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N2N2/PP2BPPP/R1BQ1RK1 w - - 0 10")
+    for san in ["Bf4", "dxc4", "Bxc4", "b6"]:
+        board.push_san(san)
+    panel.request(lambda: read_game(board, my_color=chess.WHITE), urgent=True)
+    assert "desde o lance 10" in panel.status.text()
+    assert "começou no lance 10" in panel.status.toolTip()
+    lances = panel.texts(Section.LANCES)
+    assert lances and all("desde o início do acompanhamento (lance 10)" in t for t in lances)
+    assert not any("sem roque" in t for t in panel.texts())
+    # partida desde a posição inicial: sem o aviso
+    panel.request(lambda: read_game(_game(CARLSBAD), my_color=chess.WHITE), urgent=True)
+    assert "desde o lance" not in panel.status.text()
 
 
 def test_monitor_shows_reading_of_tracked_game(qgui):
