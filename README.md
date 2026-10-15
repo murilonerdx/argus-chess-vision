@@ -110,7 +110,10 @@ Medições: [docs/benchmarks/bots/ladder.md](docs/benchmarks/bots/ladder.md).
 
 ### Modo treinador: escolha sua cor e receba o lance a cada jogada
 
-1. **Monitor → "Eu jogo de: Brancas/Pretas"** (deixe marcado "Minha cor está embaixo na tela").
+1. **Monitor → "Eu jogo de"**: o padrão **Automático** usa a cor que está embaixo na tela e acompanha
+   quando o tabuleiro inverte numa partida nova; ou escolha Brancas/Pretas. Se o ARGUS perder lances
+   (janela coberta, animação rápida), ele recupera até 4 meios-lances pela legalidade ou se
+   **reancora** na posição da tela.
 2. **Selecionar região**: uma camada transparente cobre cada monitor; arraste sobre o tabuleiro,
    ajuste pelos *handles*/setas e clique em **✔ Confirmar e iniciar** (ou Enter / duplo clique;
    `M` = monitor inteiro, `W` = janela sob o cursor no Windows, `Esc`/clique direito cancela).
@@ -147,8 +150,127 @@ plano no Monitor** faz o Monitor acompanhar essa linha na partida.
 
 "Analisar os dois lados" mostra o melhor lance de quem estiver na vez. Use contra o computador,
 em treino ou análise — em partidas contra pessoas as plataformas proíbem assistência de motor.
+**Adicionar ao repertório** guarda a linha planejada na página Repertório.
 
-### Detalhes da observação Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
+### Leitura da partida: para onde a partida caminha
+
+No Monitor (coluna do Stockfish) e no Planejador, o painel **Leitura da partida** descreve a partida
+em tópicos curtos, por regras explicáveis (sem motor próprio; usa as análises já calculadas):
+
+* **Rumo** — tendência da avaliação nos últimos lances ("Sua vantagem cresce: +0,3 → +1,4") e para
+  onde leva a linha principal do motor: manobras ("Cavalo g1→f3→d4"), trocas, roques, rupturas e o
+  final resultante ("leva a um final de torres com peão a mais para você").
+* **Estrutura e planos** — abertura (ou "saiu da teoria no lance 9 com …Kh8; a teoria seguia
+  …Na5/…Nb8/…Bb7"), estrutura de peões reconhecida (IQP, peões pendentes, Carlsbad, Maroczy,
+  Siciliana aberta, cadeia da Francesa, Índia do Rei, Stonewall, centro aberto, simétrica), o plano
+  típico de cada lado e se ele **está sendo seguido** ("seguindo (12.b4, 14.b5)", "desviando",
+  "ainda não iniciado"); peões passados, isolados, atrasados, dobrados e ilhas.
+* **Foco** — em que ala cada lado está jogando, avalanche de peões, roques opostos, colunas abertas,
+  casas fortes e rei exposto.
+* **Padrões** e **Lances usados** — fianchetto, ataque de minoria, sacrifício de qualidade, idas e
+  voltas, garfos/cravadas e quantos lances de cada peça, capturas, xeques e quando cada lado rocou.
+
+Com "Eu jogo de" definido, o painel fala em "você" e "adversário"; se o acompanhamento começou no
+meio da partida, as contagens dizem "desde o lance N". As regras e os limites estão no
+ADR 0016.
+
+### Armadilhas práticas (Planejador e bot Armadilheiro)
+
+O Stockfish supõe sempre a resposta perfeita. Pessoas erram. `argus.chess.traps.practical_chances` faz uma busca expectimax de 2 meios-lances contra um **modelo humano**: Maia 1100/1500/1900, os seus lances ("Você") ou o livro de aberturas. Para cada lance candidato ela calcula:
+- o valor contra a melhor defesa e a esperança contra o modelo;
+- a chance de erro (resposta que perde ≥ 1,5 peão);
+- o erro mais provável e a punição.
+
+Um lance é marcado ★ armadilha quando a chance de erro é ≥ 25%, o ganho esperado é ≥ 0,8 e o lance perde no máximo 0,5 para o melhor do motor.
+
+- **Planejador → "Armadilhas práticas"**: escolha quem responde e quem arma ("Para mim" ou "Do adversário (contra mim)"). O cálculo roda em segundo plano com um Stockfish próprio e mostra frases como "Se ele jogar Nxd5 (45%), você ganha com Nxd5 (+3,5)". Clicar desenha as setas do lance e do erro provável. Mudar de posição cancela o cálculo.
+- **Personalidade Armadilheiro** (adversário do Laboratório e torneios): entre os lances que o nível de força já aceita, prefere os de maior valor prático. Nunca passa do teto de perda do nível.
+- Custo medido: ~3,6 s por posição no Planejador (55 avaliações a 60 ms) e ~0,74 s por lance no Armadilheiro. Detalhes, limitações e medições em `docs/decisions/0012-practical-chances-traps.md`.
+- Nada disso aparece no Monitor (partidas ao vivo).
+
+### Atalhos, paleta de comandos e "Achar tabuleiro"
+
+- **Paleta de comandos (Ctrl+K):** digite parte do nome de qualquer ação ou página (sem acento, fora de ordem não; "nova part" acha "Nova partida no Laboratório"); setas escolhem, Enter executa, Esc fecha.
+- **Atalhos configuráveis:** Configurações → *Atalhos*. Padrões: Ctrl+R região · Ctrl+Shift+F achar tabuleiro · Ctrl+Return iniciar/parar · Ctrl+P pausar · Ctrl+I inverter · Ctrl+L Planejador · Ctrl+N partida no Laboratório · Ctrl+E PGN · Ctrl+Shift+V vigia. Conflitos (inclusive com PARAR F12/Ctrl+Shift+X/Ctrl+. e Ctrl+1..9) são destacados; a mudança vale na hora. "Global" (só Windows) dispara a ação com o ARGUS em segundo plano — sempre uma ação do próprio ARGUS.
+- **Achar tabuleiro (Monitor ou Ctrl+Shift+F):** procura um tabuleiro 8x8 na tela inteira (todos os monitores, ~0,2 s em 1080p) e começa a observar, como se você tivesse selecionado a região. Tabuleiros sob a janela do ARGUS são ignorados.
+- **Modo vigia (opt-in, Monitor):** com o Monitor ocioso, procura a cada 3 s; o mesmo tabuleiro duas vezes seguidas no mesmo lugar → começa a observar. Se você parar, ele espera esse tabuleiro sair da tela; PARAR desliga o vigia. Nenhuma imagem é gravada.
+- **PGN automático:** partidas do Monitor são salvas em `<dados>/pgn/AAAA-MM-DD_HHMMSS.pgn` ao fim da partida ou ao parar (desligável em Configurações).
+- Detalhes, algoritmo e medições: `docs/decisions/0011-binds-command-palette-board-finder.md`.
+
+### Análise automática de partidas e plano de treino
+
+Página **Análise** (logo após *Jogar & Treinar*): importe PGN (arquivo, texto colado ou partidas do histórico local), escolha o jogador (nome dos cabeçalhos ou cor) e o tempo por lance. O Stockfish roda em segundo plano (botão **Parar**) e cada lance recebe avaliação, perda, qualidade, fase e categoria de erro — *mate perdido*, *tática perdida*, *peça pendurada*, *erro de abertura*, *erro de final* ou *imprecisão posicional* (regras em `docs/decisions/0013-automatic-game-analysis.md`).
+
+- Resultado: precisão média e tendência, erros graves, tabelas por fase, categoria e abertura e os piores momentos; por partida, gráfico de avaliação, lances coloridos por qualidade e tabuleiro com a seta do melhor lance.
+- **Criar plano de treino**: recomendações com números (fase mais fraca, erro mais frequente, abertura a revisar) e exercícios dos seus erros de ≥ 1,5 peão em *Jogar & Treinar › Treino dos seus erros* (dificuldade estimada pela rede Maia, se instalada; senão pela perda — estimativa, não medição).
+- **Exportar relatório**: Markdown ou HTML autocontido.
+- Em código: `argus.analysis.analyze_pgn_file(caminho, StockfishClient(), player_name="Fulano")` e `training_plan(relatorio, ProgressStore())`.
+- Medido nesta máquina: 0,104 s por posição com 0,1 s/lance (5 partidas, 318 posições, 33 s); a mesma análise pelo cache levou 0,41 s.
+
+### Repertório de aberturas (repetição espaçada)
+
+A página **Repertório** (Ctrl+7) guarda as suas aberturas de Brancas e de Pretas como uma árvore de
+posições: transposições contam como a mesma posição. Em cada posição sua há um lance preparado; na
+vez do adversário ficam as respostas que você preparou.
+
+* **Montar**: jogue no tabuleiro e clique em *Adicionar linha do tabuleiro*, use *Importar PGN…*
+  (com variações), *Gerar a partir de abertura…* (livro + modelo humano para as respostas prováveis +
+  Stockfish para os seus lances) ou **Adicionar ao repertório** no Planejador.
+* **Treinar (N vencidos)**: o ARGUS escolhe a linha vencida, sorteia as respostas do adversário entre
+  as que você preparou (pesos de um modelo humano) e você joga o seu lance. Acerto de primeira vale
+  5, depois de dica 3 e erro 1, no algoritmo SM-2.
+* **Buracos**: respostas humanas comuns (≥ 10%) sem lance seu, ordenadas pela chance de cair nelas,
+  com sugestão do motor.
+* **Estatísticas**: cartões aprendidos, vencidos hoje, novos, retenção em 30 dias e "sanguessugas"
+  (lances esquecidos 4 vezes ou mais). Decisão: `docs/decisions/0014-opening-repertoire-spaced-repetition.md`.
+* **Montar com as suas partidas**: linhas só com o que o ARGUS observou — o seu lance mais jogado em
+  cada posição e as respostas que adversários reais já deram. Adversário do treino: Maia, livro ou
+  **adversários reais (só o observado)**.
+
+### Aprendizado por observação: ele aprende vendo você e o adversário jogarem
+
+* Ao fim de cada partida no **Monitor** ("Aprender com a partida", ligado por padrão), o ARGUS
+  guarda os lances dos **dois lados**: os seus ("Você") e os do adversário (digite o nome dele no
+  Monitor; vazio = "Adversários"). No **Laboratório**, os seus lances contra os bots. Na página
+  **Aprendizado** dá para **importar PGNs** e escolher quem observar.
+* Em segundo plano, um Stockfish próprio **estuda** cada lance (as opções que havia e a escolhida) e
+  ajusta um **perfil**: força estimada (na escala dos bots), erros por fase, **gostos** (tipos de lance
+  que a pessoa prefere ou evita: xeques, trocas, roque, sacrifícios…) e o **repertório** observado. O
+  ajuste usa o MESMO modelo de escolha dos bots, então o perfil vira um bot; o estilo só aparece
+  quando a validação cruzada mostra que ele prevê lances que o perfil não viu.
+* **Espelho**: no Laboratório (e nos torneios), "Espelho: <jogador>" joga como aquela pessoa — repete
+  as aberturas dela e escolhe entre as linhas do motor com a força e os gostos aprendidos. "Jogar
+  contra o espelho" na página Aprendizado monta a partida.
+* **Bots usam só o que observaram**: o livro de aberturas dos bots vira o das partidas observadas e o
+  Armadilheiro prevê os SEUS lances observados em vez da rede Maia. No Planejador, "<jogador> (só o
+  observado)" responde nas armadilhas; no Repertório, o treino pode sortear as respostas dos seus
+  adversários reais e **Montar com as suas partidas** cria linhas com o que você realmente joga.
+* Medido com jogadores de parâmetros conhecidos ([docs/benchmarks/observation/](docs/benchmarks/observation/README.md)):
+  força recuperada 40 → 40 (Atacante), 40 → 34 (Muralha), 20 → 18 (Equilibrado) e 65 → 64
+  (Equilibrado com busca de 0,2 s); os gostos do Atacante saíram xeque +22, sacrifício +32, ataque
+  ao rei +26 e garfo +24 cp (verdadeiros: 25, 45, 35, 30). Limites no ADR 0017.
+* Fair play: o espelho do adversário é para treinar no Laboratório (como estudar as partidas dele);
+  nada aprendido aparece no Monitor durante a partida.
+
+### Mistura de lances: muito bons + aprendidos + razoáveis
+
+No Laboratório, **Misturar lances** (agente e adversário Stockfish) faz o bot sortear a cada lance
+a FONTE e depois o lance: **muito bom** (perde ≤ 0,25 para o melhor do motor), **aprendido** (visto
+em partidas observadas — suas e dos adversários — ou que já venceu/empatou no próprio laboratório;
+nunca um erro grave) ou **razoável** (perde 0,25–1,5: é assim que o bot experimenta lances novos; o
+resultado entra na experiência e os que funcionam viram "aprendidos"). Os pesos são seus (padrão
+50/30/20); uma fonte sem lance na posição cede o peso às outras. A narração mostra "[lance
+aprendido]" etc. e o resumo da partida conta quantos lances de cada fonte.
+
+Com a mistura ligada, a força vem dos pesos (o pior lance possível é um "razoável"): medido com 0,03 s
+por lance, 50/30/20 fez 96,9% contra Força 75, 65,6% contra Força 85 e 6,2% contra Força 95 (16 partidas
+cada; [ADR 0018](docs/decisions/0018-move-mix.md)). Em partidas bot × bot os lances "aprendidos" da
+experiência são raros (as posições só se repetem na abertura); as partidas observadas alimentam muito
+mais essa fonte.
+
+### Detalhes da observação
+
+Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
 passant — nada disso é inventado a partir da imagem. Orientação é detectada com confiança e pode
 ser invertida no Monitor.
 
