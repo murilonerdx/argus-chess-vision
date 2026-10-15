@@ -131,6 +131,36 @@ class GenerateDialog(QDialog):
         form.addRow(buttons)
 
 
+OBSERVED_PREFIX = "obs:"  # adversário = jogadores observados (aprendizado por observação)
+
+
+def observed_opponent_options() -> list[tuple[str, str]]:
+    """Adversários observados para o combo: todos juntos e cada um (menos você)."""
+    try:
+        from argus.chess.observation import YOU
+        from argus.storage.observation_store import ObservationStore
+
+        names = [p.player for p in ObservationStore().players() if p.player != YOU and p.positions]
+    except Exception:
+        log.exception("Falha ao listar jogadores observados")
+        return []
+    if not names:
+        return []
+    out = [("Adversários reais (só o observado)", OBSERVED_PREFIX + "*")]
+    out += [(f"{n} (só o observado)", OBSERVED_PREFIX + n) for n in names]
+    return out
+
+
+def observed_model(who: str, store: object = None) -> HumanModel:
+    from argus.chess.observation import YOU, ObservedModel
+    from argus.storage.observation_store import ObservationStore
+
+    store = store if isinstance(store, ObservationStore) else ObservationStore()
+    if who == "*":
+        return ObservedModel(store.replies_except(YOU), "adversários")
+    return ObservedModel(store.replies_of(who), who)
+
+
 class RepertoirePage(QWidget):
     def __init__(
         self,
@@ -254,13 +284,16 @@ class RepertoirePage(QWidget):
         for r in available_ratings():
             self.opp_cb.addItem(f"Maia {r} + livro (humano ~{r})", r)
         self.opp_cb.addItem("Livro de aberturas (popularidade)", 0)
+        for label, key in observed_opponent_options():
+            self.opp_cb.addItem(label, key)
         wanted = self.services.settings.extra.get("repertoire.opponent", 1500)
         idx = self.opp_cb.findData(wanted)
         self.opp_cb.setCurrentIndex(idx if idx >= 0 else 0)
         self.opp_cb.currentIndexChanged.connect(self._opponent_changed)
         self.opp_cb.setToolTip(
             "Modelo que sorteia as respostas do adversário entre as que você preparou "
-            "(e acha os buracos). Maia: rede treinada para prever lances de pessoas daquele rating."
+            "(e acha os buracos). Maia: rede treinada para prever lances de pessoas daquele rating. "
+            "'Só o observado': as respostas que adversários reais deram nas partidas que o ARGUS viu."
         )
         opp.addWidget(self.opp_cb, 1)
         tl.addLayout(opp)
@@ -301,8 +334,21 @@ class RepertoirePage(QWidget):
         self.remove_btn = QPushButton("Remover")
         self.remove_btn.setToolTip("Remove o lance selecionado na árvore e o que só se alcança por ele")
         self.remove_btn.clicked.connect(lambda: self.remove_selected())
+        self.observed_btn = QPushButton("Montar com as suas partidas")
+        self.observed_btn.setToolTip(
+            "Linhas só com o que o ARGUS observou: na sua vez, o lance que você mais joga; na vez do "
+            "adversário, as respostas que adversários reais já deram (página Aprendizado)"
+        )
+        self.observed_btn.clicked.connect(lambda: self.build_from_observed())
         for i, b in enumerate(
-            (self.import_btn, self.export_btn, self.gen_btn, self.holes_btn, self.remove_btn)
+            (
+                self.import_btn,
+                self.export_btn,
+                self.gen_btn,
+                self.holes_btn,
+                self.remove_btn,
+                self.observed_btn,
+            )
         ):
             grid.addWidget(b, i // 2, i % 2)
         ll.addLayout(grid)
@@ -341,6 +387,7 @@ class RepertoirePage(QWidget):
             self.gen_btn,
             self.holes_btn,
             self.remove_btn,
+            self.observed_btn,
         ]
         self._load_repertoires()
 
@@ -425,6 +472,31 @@ class RepertoirePage(QWidget):
         self.refresh()
         self.msg.setText(self._add_text(res))
         return res
+
+    def build_from_observed(self, store: object = None) -> tuple[int, int]:
+        """Acrescenta ao repertório atual as linhas observadas (você × adversários reais).
+        Devolve (linhas, lances novos)."""
+        if self.store is None or self.rep is None:
+            self.msg.setText("Crie ou escolha um repertório primeiro.")
+            return 0, 0
+        from argus.chess.observation import YOU, observed_lines
+        from argus.storage.observation_store import ObservationStore
+
+        obs = store if isinstance(store, ObservationStore) else ObservationStore()
+        lines = observed_lines(obs.replies_of(YOU), obs.replies_except(YOU), self.rep.color)
+        added = 0
+        for line in lines:
+            added += self.rep.add_line(chess.STARTING_FEN, line).added_moves
+        if lines:
+            self._save()
+            self.refresh()
+        side = "Brancas" if self.rep.color == chess.WHITE else "Pretas"
+        self.msg.setText(
+            f"{len(lines)} linha(s) observadas de {side}: {added} lance(s) novo(s) no repertório."
+            if lines
+            else f"Ainda não há partidas suas de {side} observadas (Monitor/Laboratório/PGN)."
+        )
+        return len(lines), added
 
     def _add_text(self, res: AddResult) -> str:
         if res.error:
@@ -762,7 +834,10 @@ class RepertoirePage(QWidget):
         key = self.opp_cb.currentData()
         if self._human is None or self._human_key != key:
             self._close_human()
-            self._human = default_model(int(key)) if key else BookModel()
+            if isinstance(key, str) and key.startswith(OBSERVED_PREFIX):
+                self._human = observed_model(key[len(OBSERVED_PREFIX) :])
+            else:
+                self._human = default_model(int(key)) if key else BookModel()
             self._human_key = key
         return self._human
 

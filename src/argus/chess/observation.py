@@ -583,6 +583,48 @@ def fit_profile(
 Replies = Callable[[chess.Board], list[tuple[str, int, float]]]  # (uci, vezes, perda média)
 
 
+def observed_lines(
+    mine: Replies,
+    theirs: Replies,
+    color: chess.Color,
+    start: chess.Board | None = None,
+    max_plies: int = 16,
+    max_branch: int = 3,
+    max_lines: int = 40,
+) -> list[list[str]]:
+    """Linhas de repertório montadas SÓ com o que foi observado: na sua vez, o seu lance mais
+    jogado; na vez do adversário, as respostas que adversários reais já deram (até ``max_branch``,
+    as mais frequentes). Cada linha termina onde acaba o que se viu (ou em ``max_plies``)."""
+    out: list[list[str]] = []
+    root = start.copy() if start is not None else chess.Board()
+
+    def legal(board: chess.Board, rows: list[tuple[str, int, float]]) -> list[tuple[str, int]]:
+        ok = {m.uci() for m in board.legal_moves}
+        return sorted(((u, c) for u, c, _ in rows if u in ok and c > 0), key=lambda kv: -kv[1])
+
+    def walk(board: chess.Board, path: list[str]) -> None:
+        if len(out) >= max_lines:
+            return
+        options = legal(board, (mine if board.turn == color else theirs)(board))
+        if board.turn == color:
+            options = options[:1]
+        else:
+            options = options[:max_branch]
+        if not options or len(path) >= max_plies:
+            if path:
+                out.append(path)
+            return
+        for uci, _count in options:
+            board.push_uci(uci)
+            walk(board, [*path, uci])
+            board.pop()
+
+    walk(root, [])
+    # só faz sentido se houver ao menos um lance SEU na linha
+    first_mine = 0 if root.turn == color else 1
+    return [ln for ln in out if len(ln) > first_mine]
+
+
 class ObservedBook:
     """Livro de aberturas aprendido só com as partidas observadas (sem nomes de repositório).
 

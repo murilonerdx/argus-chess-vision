@@ -282,6 +282,19 @@ class ObservationStore:
                 ).fetchall()
         return [(r[0], int(r[1]), float(r[2]) / max(1, int(r[1]))) for r in rows]
 
+    def moves_except(self, player: str, board: chess.Board) -> list[tuple[str, int, float]]:
+        """Lances de TODOS os outros jogadores observados nesta posição (ex.: seus adversários)."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT move_uci, SUM(count), SUM(total_loss) FROM obs_moves WHERE position_key = ? AND player <> ? "
+                "GROUP BY move_uci",
+                (board.epd(), player),
+            ).fetchall()
+        return [(r[0], int(r[1]), float(r[2]) / max(1, int(r[1]))) for r in rows]
+
+    def replies_except(self, player: str):  # type: ignore[no-untyped-def]
+        return lambda board: self.moves_except(player, board)
+
     def replies_of(self, player: str | None):  # type: ignore[no-untyped-def]
         """Função ``board -> lances`` para ``ObservedBook``/``ObservedModel``."""
         return lambda board: self.moves(player, board)

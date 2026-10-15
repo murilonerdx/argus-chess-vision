@@ -74,3 +74,59 @@ def test_observed_only_bots_use_no_repository_data(tmp_path) -> None:
         assert "Aprendizado" in str(exc)
     else:
         raise AssertionError("espelho sem perfil deveria falhar com uma mensagem clara")
+
+
+def test_observed_lines_follow_your_moves_and_real_replies(tmp_path) -> None:
+    from argus.chess.observation import observed_lines
+
+    store = ObservationStore(tmp_path / "o.sqlite3")
+    games = [
+        ["e4", "c5", "Nf3", "d6", "d4", "cxd4"],
+        ["e4", "c5", "Nf3", "Nc6", "d4", "cxd4"],
+        ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6"],
+        ["d4", "d5", "c4", "e6", "Nc3", "Nf6"],  # você jogou 1.d4 uma vez: o mais jogado é 1.e4
+    ]
+    for i, sans in enumerate(games):
+        b = chess.Board()
+        for san in sans:
+            b.push_san(san)
+        store.add_game(b, chess.WHITE, YOU, "teste", opponent=f"Adv{i}")
+        store.add_game(b, chess.BLACK, f"Adv{i}", "teste", opponent=YOU)
+    lines = observed_lines(store.replies_of(YOU), store.replies_except(YOU), chess.WHITE)
+    sans = []
+    for ln in lines:
+        b = chess.Board()
+        sans.append(" ".join(b.san_and_push(chess.Move.from_uci(u)) for u in ln))
+    assert all(s.startswith("e4") for s in sans)  # só o SEU lance mais jogado
+    assert any(s.startswith("e4 c5 Nf3 d6 d4 cxd4") for s in sans)
+    assert any(s.startswith("e4 c5 Nf3 Nc6 d4 cxd4") for s in sans)
+    assert any(s.startswith("e4 e5 Nf3 Nc6 Bb5 a6") for s in sans)
+    assert observed_lines(store.replies_of("Ninguém"), store.replies_except(YOU), chess.WHITE) == []
+
+
+def test_repertoire_page_builds_from_observed_games(qgui, tmp_path) -> None:
+    from argus.bootstrap import Services
+    from argus.storage.repertoire_store import RepertoireStore
+    from argus.ui.pages.repertoire_page import RepertoirePage, observed_model
+    from argus.ui.session_manager import SessionManager
+
+    obs = ObservationStore(tmp_path / "o.sqlite3")
+    b = chess.Board()
+    for san in ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6"]:
+        b.push_san(san)
+    obs.add_game(b, chess.BLACK, YOU, "teste", opponent="Alguém")
+    obs.add_game(b, chess.WHITE, "Alguém", "teste", opponent=YOU)
+    page = RepertoirePage(SessionManager(Services()), store=RepertoireStore(tmp_path / "r.sqlite3"))
+    try:
+        page.create_repertoire("Pretas observadas", chess.BLACK)
+        lines, added = page.build_from_observed(obs)
+        assert lines == 1 and added >= 4
+        after = chess.Board()
+        after.push_san("e4")
+        assert page.rep is not None and page.rep.prepared_move(after) == "c7c5"
+        assert "observadas de Pretas" in page.msg.text()
+        model = observed_model("*", obs)
+        assert model.reply_distribution(chess.Board()) == {"e2e4": 1.0}  # lance do adversário
+        assert model.reply_distribution(after) == {}  # o SEU 1…c5 não conta como adversário
+    finally:
+        page.shutdown()
