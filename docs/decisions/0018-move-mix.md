@@ -49,7 +49,12 @@ Perda média dos lances jogados por fonte (50/30/20, 64 partidas acima): muito b
 ≈ 28–36 cp, razoável ≈ 75 cp. Lances "aprendidos" efetivamente jogados em partidas bot × bot com a
 experiência começando vazia: 0–2 por bloco de 4 partidas (as posições só se repetem na abertura).
 Leitura: 50/30/20 fica entre Força 85 e 95; 20/20/60 perto de Força 65 — mais "razoáveis" = bot mais
-fraco, então os pesos fazem o papel do controle de força. Série longa (80 partidas): em andamento.
+fraco, então os pesos fazem o papel do controle de força.
+
+Série longa (80 partidas, 50/30/20 contra Força 60, experiência começando vazia): lances "aprendidos"
+jogados por bloco de 20 partidas = 2, 7, 8 e 4 (0,3% → 1,4% dos lances). O peso de 30% quase
+nunca encontra lance aprendido na posição e passa para as outras fontes: em bot × bot as posições só
+se repetem nos primeiros lances. O resumo de cada partida mostra a mistura efetiva.
 
 **Consequências e limites.**
 * Com a mistura ligada, a força vem dos pesos, não do controle de força: o pior lance possível é um
