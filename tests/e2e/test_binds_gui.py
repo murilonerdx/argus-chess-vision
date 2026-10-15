@@ -27,6 +27,12 @@ SHIFT = Qt.KeyboardModifier.ShiftModifier
 FAR = MonitorInfo("fake:1", 5000, 0, 1920, 1080)
 
 
+def _row(key: str) -> int:
+    from argus.ui.main_window import PAGES
+
+    return [k for k, _, _ in PAGES].index(key)
+
+
 def _wait(app, cond, timeout):
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
@@ -73,16 +79,16 @@ def test_palette_opens_with_ctrl_k_and_runs_action(qgui, win):
     assert win.command_palette.visible_ids()[0] == "new_lab_game"
     QTest.keyClick(win.command_palette.edit, Qt.Key.Key_Return)
     assert not win.command_palette.isVisible()
-    assert win.nav.currentRow() == 3  # Laboratório, com partida nova
+    assert win.nav.currentRow() == _row("sandbox")  # Laboratório, com partida nova
     # páginas também: setas + Enter, e Esc fecha sem executar
     win.open_palette()
     QTest.keyClicks(win.command_palette.edit, "configuracoes")
     QTest.keyClick(win.command_palette.edit, Qt.Key.Key_Return)
-    assert win.nav.currentRow() == 9
+    assert win.nav.currentRow() == _row("settings")
     win.open_palette()
     QTest.keyClicks(win.command_palette.edit, "monitor")
     QTest.keyClick(win.command_palette.edit, Qt.Key.Key_Escape)
-    assert not win.command_palette.isVisible() and win.nav.currentRow() == 9
+    assert not win.command_palette.isVisible() and win.nav.currentRow() == _row("settings")
 
 
 def test_rebind_live_and_conflict_in_settings(qgui, win):
@@ -135,7 +141,7 @@ def test_find_board_shortcut_on_fake_screen_uses_the_confirm_path(qgui, win):
         and win.services.settings.last_region.left == region.left
     )
     assert "Tabuleiro achado" in win.top_msg.text()
-    assert win.nav.currentRow() == 1
+    assert win.nav.currentRow() == _row("monitor")
 
 
 def test_find_board_button_reports_nothing_found(qgui, win):
