@@ -55,7 +55,7 @@ def run(
     t0 = time.monotonic()
     try:
         for g in range(games):
-            learned = LearnedMoves(None, store.move_stats, store.struct_move_stats if structure else None)
+            learned = LearnedMoves(None, store.move_stats, store.structure_moves if structure else None)
             mixer = MixPolicy(level, mix, learned, seed=100 + g, natural=True)
             plain = MovePolicy(opp_level, seed=500 + g, natural=True)
             mix_white = g % 2 == 0

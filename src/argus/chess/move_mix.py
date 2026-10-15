@@ -6,8 +6,9 @@ lance dentro dela:
 * **Muito bom** — linhas do motor que perdem no máximo ``VERY_GOOD_MAX_LOSS`` (25 cp) para a melhor.
 * **Aprendido** — lances que o ARGUS aprendeu, não os de um catálogo: os que viu pessoas jogarem
   (você e os adversários, ``storage.observation_store``) e os que deram vitória ou empate nas
-  partidas do próprio laboratório (``storage.learning``: experiência) — na mesma posição ou, com
-  metade do peso, na mesma ESTRUTURA DE PEÕES (mesma peça, mesmas casas). Só entram se o motor os tiver
+  partidas do próprio laboratório (``storage.learning``: experiência) — na mesma posição ou, com peso
+  menor, na mesma ESTRUTURA DE PEÕES (mesma peça, mesmas casas; estrutura completa 0,5, centro c–f
+  0,3, centro d–e 0,15 — ``LearningStore.structure_moves``). Só entram se o motor os tiver
   entre as linhas da posição e a perda for ≤ ``LEARNED_MAX_LOSS`` (200 cp): aprender não é repetir
   um erro grave.
 * **Razoável** — linhas do motor entre 25 e ``REASONABLE_MAX_LOSS`` (150 cp): lances jogáveis que
@@ -50,7 +51,6 @@ MIN_MULTIPV = 12  # linhas pedidas ao motor: precisa de opções razoáveis e de
 VERY_GOOD_TEMP = 12.0  # cp: entre os muito bons, a melhor linha pesa mais
 REASONABLE_TEMP = 70.0  # cp: entre os razoáveis, perdas menores pesam mais, mas todos aparecem
 PERSONALITY_SHARE = 0.5  # a personalidade pesa metade do que pesa no modo normal (dentro da fonte)
-STRUCTURE_WEIGHT = 0.5  # experiência na mesma estrutura de peões vale metade da mesma posição
 
 
 class Source(enum.StrEnum):
@@ -98,6 +98,14 @@ class MoveMix:
         )
 
 
+class StructureLike(Protocol):
+    level: str
+    weight: float
+    wins: int
+    draws: int
+    losses: int
+
+
 class LearnedSource(Protocol):
     def learned_moves(self, board: chess.Board) -> dict[str, tuple[float, str]]:
         """uci -> (peso > 0, motivo legível) dos lances aprendidos nesta posição."""
@@ -110,15 +118,15 @@ class LearnedMoves:
     ``observed``: ``board -> [(uci, vezes, perda média)]`` (ex.: ``ObservationStore.replies_of(None)``).
     ``experience``: ``board -> {uci: (vitórias, empates, derrotas)}`` de quem jogou o lance
     (``LearningStore.move_stats``); ``structure``: o mesmo por estrutura de peões
-    (``LearningStore.struct_move_stats``), com peso ``STRUCTURE_WEIGHT`` e só para lances sem
-    experiência na posição exata. Da experiência só entram lances com placar ≥ 50%.
+    (``LearningStore.structure_moves``: nível e peso de cada lance), só para lances sem experiência
+    na posição exata. Da experiência só entram lances com placar ≥ 50%.
     """
 
     def __init__(
         self,
         observed: Callable[[chess.Board], list[tuple[str, int, float]]] | None = None,
         experience: Callable[[chess.Board], dict[str, tuple[int, int, int]]] | None = None,
-        structure: Callable[[chess.Board], dict[str, tuple[int, int, int]]] | None = None,
+        structure: Callable[[chess.Board], Mapping[str, StructureLike]] | None = None,
     ) -> None:
         self._observed = observed
         self._experience = experience
@@ -144,11 +152,15 @@ class LearnedMoves:
                 if n and score >= 0.5:
                     add(uci, n * score, f"laboratório: {w}V {d}E {lo}D")
         if self._structure is not None:
-            for uci, (w, d, lo) in self._structure(board).items():
-                n = w + d + lo
-                score = (w + 0.5 * d) / n if n else 0.0
+            for uci, st in self._structure(board).items():
+                n = st.wins + st.draws + st.losses
+                score = (st.wins + 0.5 * st.draws) / n if n else 0.0
                 if uci not in exact and n and score >= 0.5:
-                    add(uci, STRUCTURE_WEIGHT * n * score, f"mesma estrutura de peões: {w}V {d}E {lo}D")
+                    add(
+                        uci,
+                        st.weight * n * score,
+                        f"mesma estrutura de peões ({st.level}): {st.wins}V {st.draws}E {st.losses}D",
+                    )
         return {u: (w, "; ".join(whys)) for u, (w, whys) in out.items()}
 
 

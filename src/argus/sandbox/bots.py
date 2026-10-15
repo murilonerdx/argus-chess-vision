@@ -166,7 +166,7 @@ def make_policy(
         learned = LearnedMoves(
             observation.replies_of(None) if observation is not None else None,
             getattr(experience, "move_stats", experience),
-            getattr(experience, "struct_move_stats", None),
+            getattr(experience, "structure_moves", None),
         )
         return MixPolicy(
             strength,

@@ -166,31 +166,62 @@ def test_make_policy_builds_a_mix_bot_but_not_for_maia_mirror_or_trapper(tmp_pat
 
 
 def test_structure_experience_generalizes_to_other_positions_with_the_same_pawns(tmp_path) -> None:
-    from argus.chess.move_mix import STRUCTURE_WEIGHT
-    from argus.storage.learning import structure_key
+    from argus.storage.learning import STRUCTURE_LEVELS, structure_key
 
     store = LearningStore(tmp_path / "l.sqlite3")
-    # partida vencida pelas Brancas em que elas jogaram Ce5 com uma certa estrutura de peões
+    # partida vencida pelas Brancas em que elas jogaram Cxe5 com uma certa estrutura de peões
     won = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 5")
     won.push_san("Nxe5")
     store.record_game(won, chess.WHITE, "custom", "custom", result="1-0")  # adjudicada
-    # outra posição (bispo em outra casa, mas a MESMA estrutura de peões) — Ce5 também é legal
+    full, cf, de = (lv[0] for lv in STRUCTURE_LEVELS)
+    # outra posição (bispo em outra casa, mas a MESMA estrutura de peões) — Cxe5 também é legal
     other = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N2N2/PPPB1PPP/R2QKB1R w KQkq - 0 5")
     assert structure_key(other) == structure_key(chess.Board(won.root().fen()))
     assert store.move_stats(other) == {}  # a posição exata nunca foi vista
-    assert store.struct_move_stats(other) == {"f3e5": (1, 0, 0)}
-    learned = LearnedMoves(None, store.move_stats, store.struct_move_stats).learned_moves(other)
-    assert learned["f3e5"][0] == pytest.approx(STRUCTURE_WEIGHT * 1.0)
-    assert "mesma estrutura de peões: 1V 0E 0D" in learned["f3e5"][1]
+    st = store.structure_moves(other)["f3e5"]
+    assert (st.level, st.wins, st.draws, st.losses) == (full, 1, 0, 0)  # o nível mais específico vence
+    learned = LearnedMoves(None, store.move_stats, store.structure_moves).learned_moves(other)
+    assert learned["f3e5"][0] == pytest.approx(st.weight * 1.0)
+    assert f"mesma estrutura de peões ({full}): 1V 0E 0D" in learned["f3e5"][1]
+    # peões das alas diferentes (a/h) mas o MESMO centro: cai no nível c–f, com peso menor
+    flank = chess.Board("r1bqkb1r/1pp2ppp/p1n2n2/3pp3/3PP3/2N2N1P/PPP2PP1/R1BQKB1R w KQkq - 0 6")
+    assert structure_key(flank) != structure_key(other)
+    st_flank = store.structure_moves(flank)["f3e5"]
+    assert st_flank.level == cf and st_flank.weight < st.weight
+    # só os peões d/e iguais (c e f diferentes): nível d–e, o mais fraco
+    center = chess.Board("r1bqkb1r/pp3ppp/2n2n2/2ppp3/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq - 0 6")
+    assert store.structure_moves(center)["f3e5"].level == de
     # na posição exata, vale a experiência exata (sem somar a estrutura de novo)
-    exact = LearnedMoves(None, store.move_stats, store.struct_move_stats).learned_moves(won.root())
+    exact = LearnedMoves(None, store.move_stats, store.structure_moves).learned_moves(won.root())
     assert exact["f3e5"] == (1.0, "laboratório: 1V 0E 0D")
     # outra peça para a mesma casa não conta (é outro lance)
     knight_elsewhere = chess.Board("r1bqkb1r/ppp2ppp/2n2n2/3pp3/3PP3/2N5/PPP1NPPP/R1BQKB1R w KQkq - 0 5")
-    assert "f3e5" not in store.struct_move_stats(knight_elsewhere)
+    assert "f3e5" not in store.structure_moves(knight_elsewhere)
     assert store.counts()[0] == 1
     store.clear()
-    assert store.struct_move_stats(other) == {}
+    assert store.structure_moves(other) == {}
+
+
+def test_old_structure_table_is_migrated(tmp_path) -> None:
+    import sqlite3
+
+    from argus.storage.learning import STRUCTURE_LEVELS, structure_key
+
+    db = tmp_path / "old.sqlite3"
+    board = chess.Board()
+    with sqlite3.connect(db) as con:
+        con.execute(
+            "CREATE TABLE lab_struct_moves (struct_key TEXT NOT NULL, move_key TEXT NOT NULL, wins INTEGER NOT NULL "
+            "DEFAULT 0, draws INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (struct_key, move_key))"
+        )
+        con.execute("INSERT INTO lab_struct_moves VALUES (?, 'Pe2e4', 3, 0, 1)", (structure_key(board),))
+    store = LearningStore(db)
+    st = store.structure_moves(board)["e2e4"]
+    assert (st.level, st.wins, st.losses) == (STRUCTURE_LEVELS[0][0], 3, 1)
+    with sqlite3.connect(db) as con:
+        assert not con.execute("SELECT 1 FROM sqlite_master WHERE name='lab_struct_moves'").fetchone()
+    LearningStore(db)  # reabrir não duplica nem falha
 
 
 def test_record_game_accepts_a_declared_result_and_ignores_unfinished(tmp_path) -> None:

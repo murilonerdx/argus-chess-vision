@@ -6,10 +6,12 @@ adversário — o agente também aprende com as derrotas). ``move_stats`` devolv
 para ``argus.chess.strength.choose_move``, que favorece lances que venceram — sempre dentro dos
 candidatos aceitáveis do nível. Nada sai da máquina; não há modelo de IA nem serviço externo.
 
-Segundo nível, que generaliza: ``struct_move_stats`` guarda o resultado por **estrutura de peões**
-(onde estão os peões dos dois lados + quem joga) e lance (peça + casas), em até ``max_struct_plies``
-meios-lances. Posições idênticas quase não se repetem depois da abertura; estruturas de peões se
-repetem muito mais — é assim que um jogador aprende planos ("nesta estrutura, Ce5 funciona").
+Segundo nível, que generaliza: ``structure_moves`` guarda o resultado por **estrutura de peões** e
+lance (peça + casas), em até ``max_struct_plies`` meios-lances, em três granularidades
+(``STRUCTURE_LEVELS``): todos os peões, só as colunas centrais c–f e só d–e (+ quem joga). Posições
+idênticas quase não se repetem depois da abertura; quanto mais grossa a chave, mais ela se repete
+(medido fora da amostra em 80 partidas bot × bot: 4,8% / 13,6% / 40,6% das posições têm um lance
+vencedor conhecido) e menos específica é a evidência — por isso cada nível tem um peso menor.
 """
 
 from __future__ import annotations
@@ -47,15 +49,32 @@ CREATE TABLE IF NOT EXISTS lab_moves (
     losses INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (position_key, move_uci)
 );
-CREATE TABLE IF NOT EXISTS lab_struct_moves (
+CREATE TABLE IF NOT EXISTS lab_pawn_moves (
+    level TEXT NOT NULL,
     struct_key TEXT NOT NULL,
     move_key TEXT NOT NULL,
     wins INTEGER NOT NULL DEFAULT 0,
     draws INTEGER NOT NULL DEFAULT 0,
     losses INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (struct_key, move_key)
+    PRIMARY KEY (level, struct_key, move_key)
 );
 """
+
+# (nível, colunas consideradas, peso relativo à posição exata)
+STRUCTURE_LEVELS: tuple[tuple[str, tuple[int, ...], float], ...] = (
+    ("estrutura completa", tuple(range(8)), 0.5),
+    ("centro c–f", (2, 3, 4, 5), 0.3),
+    ("centro d–e", (3, 4), 0.15),
+)
+
+
+@dataclass(frozen=True)
+class StructureStat:
+    level: str
+    weight: float
+    wins: int
+    draws: int
+    losses: int
 
 
 def position_key(board: chess.Board) -> str:
@@ -63,10 +82,13 @@ def position_key(board: chess.Board) -> str:
     return board.epd()
 
 
-def structure_key(board: chess.Board) -> str:
-    """Estrutura de peões (casas dos peões brancos e pretos) + quem joga."""
-    w = int(board.pieces(chess.PAWN, chess.WHITE))
-    b = int(board.pieces(chess.PAWN, chess.BLACK))
+def structure_key(board: chess.Board, files: tuple[int, ...] = tuple(range(8))) -> str:
+    """Estrutura de peões (casas dos peões brancos e pretos nas colunas ``files``) + quem joga."""
+    mask = 0
+    for f in files:
+        mask |= int(chess.BB_FILES[f])
+    w = int(board.pieces(chess.PAWN, chess.WHITE)) & mask
+    b = int(board.pieces(chess.PAWN, chess.BLACK)) & mask
     return f"{w:x}:{b:x}:{'w' if board.turn == chess.WHITE else 'b'}"
 
 
@@ -99,6 +121,16 @@ class LearningStore:
         self._lock = threading.Lock()
         with self._connect() as con:
             con.executescript(_SCHEMA)
+            old = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_struct_moves'"
+            ).fetchone()
+            if old:  # versão anterior (só a estrutura completa): migra e descarta a tabela velha
+                con.execute(
+                    "INSERT OR IGNORE INTO lab_pawn_moves (level, struct_key, move_key, wins, draws, losses) "
+                    "SELECT ?, struct_key, move_key, wins, draws, losses FROM lab_struct_moves",
+                    (STRUCTURE_LEVELS[0][0],),
+                )
+                con.execute("DROP TABLE lab_struct_moves")
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=5)
@@ -137,7 +169,7 @@ class LearningStore:
             f"agente ({agent_level})" if agent_color == chess.BLACK else f"adversário ({opponent_level})"
         )
         rows: list[tuple[str, str, int, int, int]] = []
-        struct_rows: list[tuple[str, str, int, int, int]] = []
+        struct_rows: list[tuple[str, str, str, int, int, int]] = []
         if learn:
             replay = board.root()
             for ply, mv in enumerate(board.move_stack[: max(self.max_plies, self.max_struct_plies)]):
@@ -151,7 +183,9 @@ class LearningStore:
                 if ply < self.max_plies:
                     rows.append((position_key(replay), mv.uci(), w, d, lo))
                 if ply < self.max_struct_plies:
-                    struct_rows.append((structure_key(replay), move_key(replay, mv), w, d, lo))
+                    mk = move_key(replay, mv)
+                    for level, files, _weight in STRUCTURE_LEVELS:
+                        struct_rows.append((level, structure_key(replay, files), mk, w, d, lo))
                 replay.push(mv)
         with self._lock, self._connect() as con:
             con.execute(
@@ -176,8 +210,8 @@ class LearningStore:
                 rows,
             )
             con.executemany(
-                "INSERT INTO lab_struct_moves (struct_key, move_key, wins, draws, losses) VALUES (?,?,?,?,?) "
-                "ON CONFLICT(struct_key, move_key) DO UPDATE SET wins = wins + excluded.wins, "
+                "INSERT INTO lab_pawn_moves (level, struct_key, move_key, wins, draws, losses) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(level, struct_key, move_key) DO UPDATE SET wins = wins + excluded.wins, "
                 "draws = draws + excluded.draws, losses = losses + excluded.losses",
                 struct_rows,
             )
@@ -191,18 +225,22 @@ class LearningStore:
             ).fetchall()
         return {r[0]: (int(r[1]), int(r[2]), int(r[3])) for r in rows}
 
-    def struct_move_stats(self, board: chess.Board) -> dict[str, tuple[int, int, int]]:
-        """``uci -> (V, E, D)`` dos lances LEGAIS aqui que já foram jogados (pela mesma peça, nas mesmas
-        casas) noutra posição com a MESMA estrutura de peões."""
-        with self._lock, self._connect() as con:
-            rows = con.execute(
-                "SELECT move_key, wins, draws, losses FROM lab_struct_moves WHERE struct_key = ?",
-                (structure_key(board),),
-            ).fetchall()
-        if not rows:
-            return {}
+    def structure_moves(self, board: chess.Board) -> dict[str, StructureStat]:
+        """``uci -> StructureStat`` dos lances LEGAIS aqui já jogados (mesma peça, mesmas casas) noutra
+        posição com a mesma estrutura de peões, no nível MAIS específico em que aparecem."""
         legal = {move_key(board, m): m.uci() for m in board.legal_moves}
-        return {legal[r[0]]: (int(r[1]), int(r[2]), int(r[3])) for r in rows if r[0] in legal}
+        out: dict[str, StructureStat] = {}
+        with self._lock, self._connect() as con:
+            for level, files, weight in STRUCTURE_LEVELS:  # do mais específico ao mais grosso
+                rows = con.execute(
+                    "SELECT move_key, wins, draws, losses FROM lab_pawn_moves WHERE level = ? AND struct_key = ?",
+                    (level, structure_key(board, files)),
+                ).fetchall()
+                for mk, w, d, lo in rows:
+                    uci = legal.get(mk)
+                    if uci is not None and uci not in out:
+                        out[uci] = StructureStat(level, weight, int(w), int(d), int(lo))
+        return out
 
     def level_records(self) -> list[LevelRecord]:
         with self._lock, self._connect() as con:
@@ -227,7 +265,7 @@ class LearningStore:
         with self._lock, self._connect() as con:
             con.execute("DELETE FROM lab_games")
             con.execute("DELETE FROM lab_moves")
-            con.execute("DELETE FROM lab_struct_moves")
+            con.execute("DELETE FROM lab_pawn_moves")
 
 
 def agent_acpl(reviews: dict[int, MoveReview], agent_color: chess.Color, cap_cp: int = 1000) -> float | None:
