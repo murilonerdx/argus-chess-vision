@@ -1,9 +1,11 @@
 """Painel "Leitura da partida": tópicos por seção recolhível (Rumo · Estrutura e planos · Foco ·
 Padrões · Lances usados), com ícone e cor discretos pelo tom (bom/ruim para você, alerta, info).
 
-A leitura (``argus.chess.game_reading.read_game``) é rápida e roda na thread da UI; ``request``
-limita o recálculo a ~4×/s quando chegam atualizações parciais do motor (as urgentes — posição
-nova, análise final — passam na hora).
+A leitura (``argus.chess.game_reading.read_game``) é rápida e roda na thread da UI (o replay da
+partida fica em cache: uma parcial do motor não refaz o replay); ``request`` limita o recálculo a
+~4×/s quando chegam atualizações parciais do motor (as urgentes — posição nova, análise final —
+passam na hora). Se a leitura começou no meio da partida (Monitor ligado depois, reancoragem), o
+cabeçalho diz desde que lance as contagens valem.
 """
 
 from __future__ import annotations
@@ -189,11 +191,18 @@ class ReadingPanel(QFrame):
         grouped = reading.by_section()
         for sec, box in self.sections.items():
             box.set_items(grouped[sec])
-        self.status.setText(f"{reading.phase} · {self.last_ms:.0f} ms")
-        self.status.setToolTip(
+        since = "" if reading.tracked_from is None else f" · desde o lance {reading.tracked_from}"
+        self.status.setText(f"{reading.phase}{since} · {self.last_ms:.0f} ms")
+        tip = (
             "Leitura por regras explícitas (sem motor); a tendência e a projeção usam as análises já "
             "calculadas pelo Stockfish"
         )
+        if reading.tracked_from is not None:
+            tip += (
+                f". O acompanhamento começou no lance {reading.tracked_from}: contagens, planos e "
+                "roques consideram só os lances desde ali"
+            )
+        self.status.setToolTip(tip)
 
     def texts(self, section: Section | None = None) -> list[str]:
         if section is not None:
