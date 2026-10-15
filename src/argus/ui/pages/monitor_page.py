@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveQuality, MoveReview, coach_advice, line_cp_white, pov
+from argus.chess.game_reading import GameReading, read_game
 from argus.chess.game_tracker import SyncStatus, TrackerEvent
 from argus.chess.narration import narrate
 from argus.chess.openings import book_if_ready
@@ -51,6 +52,7 @@ from argus.ui.components.common import (
     StatusChip,
 )
 from argus.ui.components.eval_chart import ChartMarker, EvalChart
+from argus.ui.components.reading_panel import ReadingPanel
 from argus.ui.icons import icon
 from argus.ui.session_manager import SessionManager
 from argus.ui.sounds import play as play_sound
@@ -287,6 +289,10 @@ class MonitorPage(QWidget):
         el.addWidget(QLabel("O plano ainda vale? (avaliação por lance, sua perspectiva)"))
         self.chart = EvalChart()
         el.addWidget(self.chart)
+        # Leitura da partida: rumo, estrutura e planos, foco, padrões e lances usados
+        self.reading = ReadingPanel(scroll=True)
+        self.reading.setMinimumHeight(220)
+        el.addWidget(self.reading, 2)
         el.addWidget(QLabel("Jogadas conhecidas (livro de aberturas)"))
         self.known = QListWidget()
         self.known.setMaximumHeight(150)
@@ -357,6 +363,7 @@ class MonitorPage(QWidget):
         bottom = "Brancas" if orientation == Orientation.WHITE_BOTTOM else "Pretas"
         self.side_lbl.setText(f"Você: <b>{who}</b> · embaixo: {bottom}")
         self._refresh_coach()
+        self.reading.request(self._compute_reading, urgent=True)
 
     def _color_changed(self, *_: object) -> None:
         idx = self.my_color_cb.currentIndex()
@@ -375,6 +382,7 @@ class MonitorPage(QWidget):
             if lock is not None and lock != ctrl.orientation:
                 ctrl.update_calibration(orientation=lock)
         self._refresh_coach()
+        self.reading.request(self._compute_reading, urgent=True)
 
     def _n_options_changed(self, n: int) -> None:
         services = self.sessions.services
@@ -559,6 +567,31 @@ class MonitorPage(QWidget):
         self._refresh_openings(board if board is not None else shown)
         self._refresh_plan()
         self._narrate_and_summarize(board)
+        self.reading.request(self._compute_reading, urgent=True)
+
+    # ------------------------------------------------------- leitura da partida
+    def _compute_reading(self) -> GameReading | None:
+        """Lê a partida acompanhada: histórico de análises finais + análise atual como projeção."""
+        pos = self._position
+        if pos is None:
+            return None
+        ctrl = self.sessions.controller
+        board: chess.Board | None = None
+        history: dict[int, EngineAnalysis] = {}
+        if ctrl is not None:
+            try:
+                tracked = ctrl.tracker.board
+                board = tracked.copy() if tracked is not None else None
+                history = dict(ctrl.analysis_history)
+            except RuntimeError:  # estruturas mudaram durante a cópia (thread do orquestrador)
+                board, history = None, {}
+        shown = chess.Board(pos.fen)
+        if board is None or board.board_fen() != shown.board_fen() or board.turn != shown.turn:
+            board, history = shown, {}  # sem histórico confiável: lê só a posição exibida
+        analysis = self._last_analysis
+        if analysis is not None and analysis.position_id != pos.position_id:
+            analysis = None
+        return read_game(board, analysis, history, self.my_color(), book_if_ready())
 
     # ------------------------------------------------------ narração e resumo
     def _narrate_and_summarize(self, board: chess.Board | None) -> None:
@@ -715,6 +748,8 @@ class MonitorPage(QWidget):
         self._refresh_coach()
         if a.complete:
             self._refresh_plan()
+        # parciais chegam várias vezes por segundo: a leitura é limitada a ~4×/s
+        self.reading.request(self._compute_reading, urgent=a.complete)
 
     def _on_execution(self, r: ExecutionResult) -> None:
         self._log("info" if r.status.value == "executed" else "warning",

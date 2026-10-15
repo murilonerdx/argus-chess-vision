@@ -9,6 +9,8 @@
   na partida real e se ainda vale.
 * "Armadilhas práticas": lances que armam armadilhas contra um modelo humano (Maia, você ou o
   livro), calculados em segundo plano com um Stockfish próprio (``argus.chess.traps``).
+* "Leitura da partida" da linha planejada: rumo da avaliação, estrutura e planos típicos, foco de
+  cada lado, padrões e lances usados (``argus.chess.game_reading``).
 
 Tabuleiro só deste app; nada é clicado em outras janelas.
 """
@@ -39,6 +41,7 @@ from PySide6.QtWidgets import (
 from argus.chess.analysis import AnalysisProfile
 from argus.chess.candidates import build_candidates, style_options
 from argus.chess.coach import MoveReview, line_cp_white, pov, review_move
+from argus.chess.game_reading import GameReading, read_game
 from argus.chess.minigames import guess_points, plan_challenge
 from argus.chess.openings import book_if_ready
 from argus.chess.plan import Plan
@@ -54,6 +57,7 @@ from argus.storage.progress import ACHIEVEMENTS, ProgressStore
 from argus.ui.components.candidates_panel import CandidatesPanel, candidate_color
 from argus.ui.components.chess_board_widget import BoardArrow, ChessBoardWidget
 from argus.ui.components.eval_chart import ChartMarker, EvalChart
+from argus.ui.components.reading_panel import ReadingPanel
 from argus.ui.components.traps_panel import TrapsPanel
 from argus.ui.session_manager import SessionManager
 from argus.ui.sounds import play as play_sound
@@ -189,6 +193,12 @@ class PlannerPage(QWidget):
         self.traps.changed.connect(self._update_traps)
         side.addWidget(self.traps)
 
+        reading_box = QGroupBox("Leitura da partida (linha planejada)")
+        rl = QVBoxLayout(reading_box)
+        self.reading = ReadingPanel(title="")
+        rl.addWidget(self.reading)
+        side.addWidget(reading_box)
+
         known_box = QGroupBox("Jogadas conhecidas (livro de aberturas)")
         kl = QVBoxLayout(known_box)
         self.known = QListWidget()
@@ -286,6 +296,8 @@ class PlannerPage(QWidget):
         board, _, _ = self.game.snapshot()
         if a.position_id == board.fen() or a.complete:  # posição anterior completa -> avalia o lance
             self._refresh_engine_views(board)
+            # análise da posição atual = projeção; das anteriores = tendência (parciais: ~4×/s)
+            self.reading.request(self._compute_reading, urgent=a.complete and a.position_id == board.fen())
         if a.complete:
             if self._submitted == a.position_id:
                 self._submitted = None
@@ -544,8 +556,22 @@ class PlannerPage(QWidget):
             )
         self._refresh_engine_views(board)
         self._refresh_chart(board)
+        self.reading.request(self._compute_reading, urgent=True)
         self._pump()
         self._ask_human(board)
+
+    def _compute_reading(self) -> GameReading:
+        """Leitura da linha planejada: análises do cache como histórico (por ply desde o início do plano)."""
+        board, _, _ = self.game.snapshot()
+        history: dict[int, EngineAnalysis] = {}
+        b = chess.Board(self.start_fen)
+        for ply in range(len(board.move_stack) + 1):
+            a = self.cache.get(b.fen())
+            if a is not None and a.complete:
+                history[ply] = a
+            if ply < len(board.move_stack):
+                b.push(board.move_stack[ply])
+        return read_game(board, self.cache.get(board.fen()), history, self.my_color(), book_if_ready())
 
     def _review_last(self, board: chess.Board) -> MoveReview | None:
         if not self._line_moves(board):
