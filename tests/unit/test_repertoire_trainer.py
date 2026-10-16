@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import random
+import threading
 from collections import Counter
 
 import chess
@@ -187,3 +188,141 @@ def test_stale_cards_are_ignored(setup):
     assert key_of(board_after("e4 e5")) not in trainer.cards()
     store.save(rep)
     assert trainer.cards()[key_of(board_after("e4 e5"))].move_uci == "f1c4"
+
+
+def _play(s, now, wrong_at: str | None = None) -> None:
+    """Joga a sessão inteira de primeira, com um erro (lance legal qualquer) na vez ``wrong_at``."""
+    while not s.finished:
+        st = s.current_step()
+        if st is None:
+            s.play_opponent()
+            continue
+        if st.key == wrong_at and st.errors == 0:
+            other = next(m.uci() for m in s.board().legal_moves if m.uci() != st.move_uci)
+            s.submit(other, now)
+        s.submit(st.move_uci, now)
+
+
+def test_one_sm2_grade_per_card_per_day(tmp_path):
+    """M3: quatro linhas no mesmo dia passam por 1.e4 vencido e você erra em todas — um lapso
+    e uma revisão SM-2 só (o resto vira treino sem agendamento), não uma sanguessuga."""
+    store = RepertoireStore(tmp_path / "r.sqlite3", clock=lambda: T0)
+    rep = Repertoire("r", chess.WHITE)
+    for line in (*LINES, "e4 d5 exd5 Qxd5 Nc3"):
+        rep.add_line(START, ucis(line))
+    store.save(rep)
+    trainer = RepertoireTrainer(rep, store, FakeHuman(), rng=random.Random(0))
+    root = key_of(chess.Board())
+    store.grade(trainer.rep_id, root, 5, T0)
+    store.grade(trainer.rep_id, root, 5, T0 + DAY)  # aprendido: repetições 2, intervalo 6
+    day7 = T0 + 7 * DAY
+    for i in range(4):
+        now = day7 + i * 60
+        key, mode = trainer.next_target(now)
+        s = trainer.session_for(key, mode, now)
+        assert s.steps[0].key == root and s.steps[0].graded_today == (i > 0)
+        _play(s, now, wrong_at=root)
+    card = store.card(trainer.rep_id, root)
+    assert card is not None and (card.lapses, card.reps, card.leech) == (1, 0, False)
+    assert [r.grade for r in store.reviews(trainer.rep_id, day7) if r.key == root] == [1]
+    # outro treinador (ex.: a página reaberta) também respeita a nota já dada hoje
+    other = RepertoireTrainer(rep, store, FakeHuman(), rng=random.Random(1), now=day7)
+    s = other.session_for(key_of(board_after("e4 e5")), SessionMode.REVIEW, day7 + 600)
+    assert s.steps[0].graded_today and not s.steps[0].gradable
+    a = s.submit("e2e4", day7 + 600)
+    assert a.correct and a.recorded is None
+    assert store.card(trainer.rep_id, root) == card  # nada mudou no agendamento
+    # no dia seguinte vale de novo
+    s = other.session_for(root, SessionMode.REVIEW, day7 + DAY)
+    assert s.submit("e2e4", day7 + DAY).recorded == 5
+
+
+def test_ahead_rotates_targets(setup):
+    """M4: sem nada vencido, cada "próxima linha" adiantada treina um alvo diferente."""
+    store, rep = setup
+    trainer = RepertoireTrainer(rep, store, FakeHuman(), rng=random.Random(0))
+    while (target := trainer.next_target(T0)) and target[1] == SessionMode.REVIEW:
+        _play(trainer.session_for(target[0], target[1], T0), T0)
+    assert trainer.due_count(T0) == 0
+    targets = []
+    for _ in range(len(trainer.cards()) + 1):
+        key, mode = trainer.next_target(T0)
+        assert mode == SessionMode.AHEAD
+        targets.append(key)
+        _play(trainer.session_for(key, mode, T0), T0)
+    assert len(set(targets[:-1])) == len(trainer.cards()) == 7  # todos antes de repetir
+    assert targets[-1] == targets[0]  # e então recomeça o rodízio
+
+
+def test_relearn_survives_a_new_trainer(setup):
+    """M4: o reforço do dia vem do banco (notas e treinos de hoje), não só da memória."""
+    store, rep = setup
+    root = key_of(chess.Board())
+    a = RepertoireTrainer(rep, store, FakeHuman(), rng=random.Random(0))
+    s = a.session_for(root, SessionMode.REVIEW, T0)
+    s.submit("d2d4", T0)  # erro: nota 1 registrada, vai para o reforço
+    s.submit("e2e4", T0)
+    s.play_opponent()
+    step = s.current_step()
+    assert step is not None
+    s.hint()
+    assert s.submit(step.move_uci, T0).recorded == 3  # com dica: também precisa de reforço
+    assert a.relearn == [root, step.key]
+    b = RepertoireTrainer(
+        rep, store, FakeHuman(), rng=random.Random(0), now=T0 + 60
+    )  # ex.: trocou de repertório
+    assert b.relearn == a.relearn
+    r = b.session_for(root, SessionMode.RELEARN, T0 + 120)
+    assert r.submit("e2e4", T0 + 120).recorded is None  # reforço de primeira: sai da lista
+    c = RepertoireTrainer(rep, store, FakeHuman(), now=T0 + 180)
+    assert c.relearn == a.relearn[1:]
+    assert len(store.reviews(c.rep_id)) == 2  # o reforço não mexe no SM-2
+    assert RepertoireTrainer(rep, store, FakeHuman(), now=T0 + DAY).relearn == []  # é só do dia
+
+
+def test_due_counts_without_ordering_by_depth(setup, monkeypatch):
+    """L11: contar vencidos (botão, a cada lance certo) não calcula a profundidade das posições."""
+    store, rep = setup
+    trainer = RepertoireTrainer(rep, store, FakeHuman(), new_per_day=5)
+    store.grade(trainer.rep_id, key_of(chess.Board()), 5, T0 - DAY)
+    expected = (1, 5)  # 1.e4 venceu hoje; 6 novos, 5 por dia
+    assert len(trainer.queue(T0)) == sum(expected)
+    monkeypatch.setattr(Repertoire, "depths", lambda self: pytest.fail("depths() só para contar"))
+    assert trainer.due_counts(T0) == expected and trainer.due_count(T0) == 6
+
+
+def test_closed_maia_model_never_reopens_lc0(monkeypatch):
+    """M1: depois de ``close`` nenhuma consulta (nem a de uma thread que já estava no meio)
+    recria o lc0 — antes, o próximo ``policy`` abria um processo que ninguém fechava."""
+    import argus.chess.maia as maia
+    from argus.chess.human_model import MaiaModel
+
+    made: list[object] = []
+    entered, release = threading.Event(), threading.Event()
+
+    class FakeClient:
+        def __init__(self, rating: int) -> None:
+            self.closed = False
+            made.append(self)
+
+        def policy(self, board: chess.Board) -> dict[str, float]:
+            entered.set()
+            assert release.wait(10)
+            return {"e2e4": 1.0}
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(maia, "MaiaClient", FakeClient)
+    model = MaiaModel(1500)
+    out: list[dict[str, float]] = []
+    t = threading.Thread(target=lambda: out.append(model.reply_distribution(chess.Board())))
+    t.start()
+    assert entered.wait(10)
+    closer = threading.Thread(target=model.close)  # espera a consulta em andamento terminar
+    closer.start()
+    release.set()
+    t.join(10)
+    closer.join(10)
+    assert out == [{"e2e4": 1.0}] and len(made) == 1 and made[0].closed  # type: ignore[attr-defined]
+    assert model.reply_distribution(chess.Board()) == {} and len(made) == 1  # não reabre

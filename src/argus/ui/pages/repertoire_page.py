@@ -57,6 +57,8 @@ from argus.chess.repertoire import (
     AddResult,
     GenerationResult,
     Hole,
+    HoleReport,
+    ImportResult,
     Repertoire,
     Suggestion,
     format_line,
@@ -134,31 +136,38 @@ class GenerateDialog(QDialog):
 OBSERVED_PREFIX = "obs:"  # adversário = jogadores observados (aprendizado por observação)
 
 
-def observed_opponent_options() -> list[tuple[str, str]]:
-    """Adversários observados para o combo: todos juntos e cada um (menos você)."""
+def observed_opponent_options(store: object = None) -> list[tuple[str, str]]:
+    """Adversários observados para o combo: os que jogaram contra você (juntos) e cada jogador
+    observado pelo nome (menos você)."""
     try:
         from argus.chess.observation import YOU
         from argus.storage.observation_store import ObservationStore
 
-        names = [p.player for p in ObservationStore().players() if p.player != YOU and p.positions]
+        obs = store if isinstance(store, ObservationStore) else ObservationStore()
+        names = [p.player for p in obs.players() if p.player != YOU and p.positions]
+        rivals = obs.opponents_of(YOU)
     except Exception:
         log.exception("Falha ao listar jogadores observados")
         return []
-    if not names:
-        return []
-    out = [("Adversários reais (só o observado)", OBSERVED_PREFIX + "*")]
+    out = [("Adversários reais (só o observado)", OBSERVED_PREFIX + "*")] if rivals else []
     out += [(f"{n} (só o observado)", OBSERVED_PREFIX + n) for n in names]
     return out
 
 
 def observed_model(who: str, store: object = None) -> HumanModel:
+    """``who="*"``: as respostas de quem jogou CONTRA você (Monitor) — não de qualquer jogador
+    observado (um PGN de mestre importado na página Aprendizado não é seu adversário)."""
     from argus.chess.observation import YOU, ObservedModel
     from argus.storage.observation_store import ObservationStore
 
     store = store if isinstance(store, ObservationStore) else ObservationStore()
     if who == "*":
-        return ObservedModel(store.replies_except(YOU), "adversários")
+        return ObservedModel(store.replies_against(YOU), "adversários reais")
     return ObservedModel(store.replies_of(who), who)
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 class RepertoirePage(QWidget):
@@ -185,6 +194,11 @@ class RepertoirePage(QWidget):
         self._human: HumanModel | None = None
         self._human_key: object = None
         self._human_override: HumanModel | None = None
+        self._retired: list[HumanModel] = []  # trocados durante uma tarefa de fundo: fechados no fim dela
+        self._train_req = 0  # muda a cada pedido de linha e em "Parar treino" (descarta sorteios velhos)
+        self._line_done = False  # a última linha terminou: o botão vira "Próxima linha"
+        self._opponents_filled = False
+        self._edits = 0  # repertório gravado N vezes (a importação em segundo plano confere se mudou)
         self._busy: str | None = None
         self._stop = threading.Event()
         self._bridge = _Bridge()
@@ -281,19 +295,13 @@ class RepertoirePage(QWidget):
         opp = QHBoxLayout()
         opp.addWidget(QLabel("Adversário:"))
         self.opp_cb = QComboBox()
-        for r in available_ratings():
-            self.opp_cb.addItem(f"Maia {r} + livro (humano ~{r})", r)
-        self.opp_cb.addItem("Livro de aberturas (popularidade)", 0)
-        for label, key in observed_opponent_options():
-            self.opp_cb.addItem(label, key)
-        wanted = self.services.settings.extra.get("repertoire.opponent", 1500)
-        idx = self.opp_cb.findData(wanted)
-        self.opp_cb.setCurrentIndex(idx if idx >= 0 else 0)
+        self._fill_opponents()
         self.opp_cb.currentIndexChanged.connect(self._opponent_changed)
         self.opp_cb.setToolTip(
             "Modelo que sorteia as respostas do adversário entre as que você preparou "
             "(e acha os buracos). Maia: rede treinada para prever lances de pessoas daquele rating. "
-            "'Só o observado': as respostas que adversários reais deram nas partidas que o ARGUS viu."
+            "'Adversários reais': as respostas de quem jogou contra você nas partidas que o ARGUS viu "
+            "(Monitor); 'Fulano (só o observado)': os lances que o ARGUS viu Fulano jogar."
         )
         opp.addWidget(self.opp_cb, 1)
         tl.addLayout(opp)
@@ -336,8 +344,8 @@ class RepertoirePage(QWidget):
         self.remove_btn.clicked.connect(lambda: self.remove_selected())
         self.observed_btn = QPushButton("Montar com as suas partidas")
         self.observed_btn.setToolTip(
-            "Linhas só com o que o ARGUS observou: na sua vez, o lance que você mais joga; na vez do "
-            "adversário, as respostas que adversários reais já deram (página Aprendizado)"
+            "Linhas só com o que o ARGUS observou: na sua vez, o lance que você mais joga (Monitor/"
+            "Laboratório); na vez do adversário, as respostas de quem já jogou contra você (Monitor)"
         )
         self.observed_btn.clicked.connect(lambda: self.build_from_observed())
         for i, b in enumerate(
@@ -420,15 +428,16 @@ class RepertoirePage(QWidget):
         if self.session is not None:
             self.stop_training()
         self._stop.set()  # uma tarefa de fundo do repertório anterior é descartada
+        self._line_done = False
         self.rep = self.store.load(int(rid))
         self.services.settings.extra["repertoire.current"] = int(rid)
-        self.trainer = None
+        self.trainer = None  # o reforço do dia volta do banco no treinador novo
         self.holes = []
         self.holes_list.clear()
         self._clear_suggestion()
         self._set_orientation(self.rep.color)
         self.goto_root()
-        self.refresh()
+        self._refresh_content()
 
     def create_repertoire(self, name: str, color: chess.Color) -> Repertoire | None:
         if self.store is None:
@@ -453,6 +462,7 @@ class RepertoirePage(QWidget):
 
     def _save(self) -> None:
         if self.store is not None and self.rep is not None:
+            self._edits += 1
             self.store.save(self.rep)
             self.rep_cb.setItemText(self.rep_cb.currentIndex(), self.rep.label)
 
@@ -469,7 +479,7 @@ class RepertoirePage(QWidget):
         assert self.rep is not None
         res = self.rep.add_line(start_fen, list(moves_uci), replace=replace)
         self._save()
-        self.refresh()
+        self._refresh_content()
         self.msg.setText(self._add_text(res))
         return res
 
@@ -483,32 +493,54 @@ class RepertoirePage(QWidget):
         from argus.storage.observation_store import ObservationStore
 
         obs = store if isinstance(store, ObservationStore) else ObservationStore()
-        lines = observed_lines(obs.replies_of(YOU), obs.replies_except(YOU), self.rep.color)
+        # adversário = quem jogou contra você (Monitor); PGNs importados na página Aprendizado
+        # ficam com o nome do cabeçalho e não são "você" nem seus adversários
+        lines = observed_lines(obs.replies_of(YOU), obs.replies_against(YOU), self.rep.color)
         added = 0
         for line in lines:
             added += self.rep.add_line(chess.STARTING_FEN, line).added_moves
         if lines:
             self._save()
-            self.refresh()
+            self._refresh_content()
         side = "Brancas" if self.rep.color == chess.WHITE else "Pretas"
         self.msg.setText(
             f"{len(lines)} linha(s) observadas de {side}: {added} lance(s) novo(s) no repertório."
             if lines
-            else f"Ainda não há partidas suas de {side} observadas (Monitor/Laboratório/PGN)."
+            else f"Ainda não há partidas suas de {side} observadas (Monitor ou Laboratório)."
         )
         return len(lines), added
 
     def _add_text(self, res: AddResult) -> str:
         if res.error:
             return f"Linha não adicionada: {res.error}"
-        text = f"Linha adicionada: {res.added_moves} lance(s) novo(s) no repertório."
-        if res.conflicts:
-            c = res.conflicts[0]
-            b = chess.Board(c.fen)
-            have = b.san(chess.Move.from_uci(c.existing_uci)) if c.existing_uci else "?"
-            new = b.san(chess.Move.from_uci(c.new_uci))
-            text += f" Parou num conflito: ali você já prepara {have} (não {new})."
-        return text
+        if not res.conflicts:
+            if not res.added_moves:
+                return "A linha já estava no repertório (nenhum lance novo)."
+            return f"Linha adicionada: {res.added_moves} lance(s) novo(s) no repertório."
+        c = res.conflicts[0]
+        b = chess.Board(c.fen)
+        have = b.san(chess.Move.from_uci(c.existing_uci)) if c.existing_uci else "?"
+        new = b.san(chess.Move.from_uci(c.new_uci))
+        where = f"no lance {b.fullmove_number} você já prepara {have} (não {new})"
+        if not res.added_moves:  # o conflito veio antes de qualquer lance novo: nada entrou
+            return f"Linha não adicionada: {where}."
+        return f"Linha adicionada até um conflito: {res.added_moves} lance(s) novo(s); {where}."
+
+    def _replace_cost(self, start_fen: str, moves: Sequence[str]) -> tuple[int, int, int]:
+        """O que ``add_line(..., replace=True)`` apagaria, simulado numa cópia: (posições
+        removidas, cartões que somem ou recomeçam, quantos desses já tinham revisões)."""
+        rep = self.rep
+        if rep is None:
+            return 0, 0, 0
+        sim = rep.copy()
+        sim.add_line(start_fen, list(moves), replace=True)
+        positions = sum(1 for k in rep.nodes if k not in sim.nodes)
+        after = dict(sim.cards())
+        lost = [k for k, uci in rep.cards() if after.get(k) != uci]
+        studied = set()
+        if self.store is not None and rep.id is not None:
+            studied = {c.key for c in self.store.cards(rep.id) if not c.is_new}
+        return positions, len(lost), sum(1 for k in lost if k in studied)
 
     # ================================================================ tabuleiro (edição)
     def _set_orientation(self, color: chess.Color) -> None:
@@ -564,8 +596,19 @@ class RepertoirePage(QWidget):
         root = board.root().fen()
         res = self.add_line(root, moves, self.rep.color)
         if res.conflicts:
+            positions, cards, studied = self._replace_cost(root, moves)
+            if positions or cards:
+                cost = (
+                    f"Isto remove {_plural(positions, 'posição', 'posições')} que só se alcançam pelo "
+                    f"lance antigo e {_plural(cards, 'cartão', 'cartões')} de revisão (somem ou recomeçam)"
+                    + (f", {studied} deles com progresso de revisão, que se perde." if studied else ".")
+                )
+            else:
+                cost = "Nada além do lance trocado é removido."
             answer = QMessageBox.question(
-                self, "Substituir lance preparado?", self._add_text(res) + "\n\nSubstituir pelo lance novo?"
+                self,
+                "Substituir lance preparado?",
+                self._add_text(res) + f"\n\nSubstituir pelo lance novo? {cost}",
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.add_line(root, moves, self.rep.color, replace=True)
@@ -637,7 +680,7 @@ class RepertoirePage(QWidget):
                 parent: QTreeWidgetItem | None = head
             else:
                 parent = None
-            self._add_children(parent, chess.Board(root_fen), root_fen, (), expanded, cards, now, bold)
+            self._add_children(parent, chess.Board(root_fen), root, root_fen, (), expanded, cards, now, bold)
         self.tree.expandToDepth(7)
         self.tree.blockSignals(False)
 
@@ -645,6 +688,7 @@ class RepertoirePage(QWidget):
         self,
         parent: QTreeWidgetItem | None,
         board: chess.Board,
+        key: str,
         root_fen: str,
         path: tuple[str, ...],
         expanded: set[str],
@@ -654,18 +698,15 @@ class RepertoirePage(QWidget):
     ) -> None:
         rep = self.rep
         assert rep is not None
-        key = board.epd()
         if key in expanded:
             return
         expanded.add(key)
         mine = board.turn == rep.color
-        for uci in rep.edges(board):
+        for uci, child_key in rep.children(key):  # chaves já conhecidas: sem ``board.epd()`` por item
             mv = chess.Move.from_uci(uci)
             san = board.san(mv)
             num = f"{board.fullmove_number}." if board.turn == chess.WHITE else f"{board.fullmove_number}…"
-            child = board.copy(stack=False)
-            child.push(mv)
-            transposes = child.epd() in expanded
+            transposes = child_key in expanded
             item = QTreeWidgetItem([num + san + (" (transpõe)" if transposes else ""), ""])
             item.setData(0, _ROLE, (root_fen, (*path, uci)))
             if mine:
@@ -679,7 +720,9 @@ class RepertoirePage(QWidget):
             else:
                 parent.addChild(item)
             if not transposes:
-                self._add_children(item, child, root_fen, (*path, uci), expanded, cards, now, bold)
+                child = board.copy(stack=False)
+                child.push(mv)
+                self._add_children(item, child, child_key, root_fen, (*path, uci), expanded, cards, now, bold)
 
     def _tree_selected(self, item: QTreeWidgetItem | None) -> None:
         if item is None or self.session is not None:
@@ -726,7 +769,7 @@ class RepertoirePage(QWidget):
                 return 0
         removed = self.rep.remove_line(root_fen, list(path))
         self._save()
-        self.refresh()
+        self._refresh_content()
         self.goto_position(root_fen, list(path)[:-1])
         self.msg.setText(f"Removido: {text} ({removed} posição(ões) a menos).")
         return removed
@@ -739,12 +782,27 @@ class RepertoirePage(QWidget):
         with open(path, encoding="utf-8", errors="replace") as f:
             self.import_pgn_text(f.read())
 
-    def import_pgn_text(self, text: str) -> None:
+    def import_pgn_text(self, text: str) -> bool:
+        """Importa em segundo plano (um PGN grande leva segundos), numa cópia do repertório."""
         if self.rep is None or self.session is not None:
-            return
-        res = self.rep.import_pgn(text)
+            return False
+        rep = self.rep.copy()
+        edits = self._edits
+
+        def work() -> tuple[Repertoire, ImportResult, int]:
+            return rep, rep.import_pgn(text), edits
+
+        return self._run_bg("importar", work)
+
+    def _imported(self, result: tuple[Repertoire, ImportResult, int]) -> None:
+        rep, res, edits = result
+        assert self.rep is not None
+        if edits == self._edits:
+            self.rep = rep  # nada mudou durante a importação: a cópia importada vira o repertório
+        else:
+            self.rep.merge(rep)  # editado no meio (ex.: linha do Planejador): junta sem perder nada
         self._save()
-        self.refresh()
+        self._refresh_content()
         self.goto_root()
         parts = [f"PGN: {res.games} partida(s), {res.added_moves} lance(s) novo(s)"]
         if res.conflicts:
@@ -792,6 +850,8 @@ class RepertoirePage(QWidget):
         for w in (*self._edit_widgets, self.train_btn):
             w.setEnabled(not busy and (self.session is None or w is self.train_btn))
         self.cancel_btn.setVisible(busy and self._busy in ("gerar", "buracos"))
+        # "Parar treino" também cancela o sorteio da próxima linha em andamento
+        self.stop_btn.setEnabled(self.session is not None or (busy and self._busy == "treino"))
         if busy:
             self.msg.setText(f"{self._busy.capitalize() if self._busy else ''}…")
 
@@ -804,6 +864,7 @@ class RepertoirePage(QWidget):
 
     def _on_done(self, task: str, result: object, rep_id: object) -> None:
         self._busy = None
+        self._close_retired()  # a tarefa terminou: ninguém mais usa os modelos trocados durante ela
         self._set_busy(False)
         if isinstance(result, Exception):
             self.msg.setText(f"Falha ({task}): {result}")
@@ -815,6 +876,7 @@ class RepertoirePage(QWidget):
             "treino": self._begin_session,  # type: ignore[dict-item]
             "gerar": self._generated,  # type: ignore[dict-item]
             "buracos": self._holes_ready,  # type: ignore[dict-item]
+            "importar": self._imported,  # type: ignore[dict-item]
             "sugestão": self._suggestion_ready,  # type: ignore[dict-item]
         }
         handlers[task](result)
@@ -846,7 +908,19 @@ class RepertoirePage(QWidget):
 
     def _close_human(self) -> None:
         model, self._human = self._human, None
-        if model is not None:
+        self._human_key = None
+        if model is None:
+            return
+        if self._busy is None:
+            close_model(model)
+        else:
+            # uma tarefa de fundo pode estar consultando este modelo: fechar agora travaria a
+            # interface esperando o lc0; fecha quando ela terminar (``_on_done``)
+            self._retired.append(model)
+
+    def _close_retired(self) -> None:
+        models, self._retired = self._retired, []
+        for model in models:
             close_model(model)
 
     # ---------------------------------------------------------------- geração
@@ -895,7 +969,7 @@ class RepertoirePage(QWidget):
         # junta (em vez de trocar): o que foi editado durante a geração não se perde
         self.rep.merge(rep)
         self._save()
-        self.refresh()
+        self._refresh_content()
         self.goto_position(chess.STARTING_FEN, list(res.opening.moves_uci))
         extra = " (interrompido)" if res.stopped else ""
         fallback = f", {res.fallback_replies} pela melhor resposta do motor" if res.fallback_replies else ""
@@ -913,10 +987,10 @@ class RepertoirePage(QWidget):
         services = self.services
         stop = self._stop
 
-        def work() -> list[Hole]:
+        def work() -> HoleReport:
             engine = services.make_engine()  # opcional: sem motor, buracos sem sugestão
             try:
-                return rep.holes(
+                return rep.hole_report(
                     model, min_prob, engine=engine, suggest_top=8, book=book_if_ready(), stop=stop
                 )
             finally:
@@ -925,7 +999,8 @@ class RepertoirePage(QWidget):
 
         return self._run_bg("buracos", work)
 
-    def _holes_ready(self, holes: list[Hole]) -> None:
+    def _holes_ready(self, report: HoleReport) -> None:
+        holes = report.holes
         self.holes = holes
         self.holes_list.blockSignals(True)
         self.holes_list.clear()
@@ -933,11 +1008,15 @@ class RepertoirePage(QWidget):
             tail = f" → sugestão: {h.suggestion.san}" if h.suggestion is not None else ""
             self.holes_list.addItem(h.label() + tail)
         self.holes_list.blockSignals(False)
-        self.msg.setText(
-            f"{len(holes)} buraco(s), do mais provável para o menos provável."
-            if holes
-            else "Nenhum buraco: toda resposta humana comum (≥ 10%) tem um lance seu preparado."
-        )
+        if report.stopped:
+            self.msg.setText(
+                f"Busca de buracos cancelada — resultado parcial: {_plural(len(holes), 'buraco', 'buracos')} "
+                "até ali (busque de novo para a lista completa)."
+            )
+        elif holes:
+            self.msg.setText(f"{len(holes)} buraco(s), do mais provável para o menos provável.")
+        else:
+            self.msg.setText("Nenhum buraco: toda resposta humana comum (≥ 10%) tem um lance seu preparado.")
 
     def _hole_chosen(self, row: int) -> None:
         if not 0 <= row < len(self.holes) or self.session is not None:
@@ -997,7 +1076,7 @@ class RepertoirePage(QWidget):
         self._clear_suggestion()
         res = self.rep.add_line(root_fen, [*moves, sug.uci])
         self._save()
-        self.refresh()
+        self._refresh_content()
         self.msg.setText(f"{sug.san} entrou no repertório como lance novo. " + self._add_text(res))
         if self.session is None:
             self.goto_position(root_fen, list(moves))
@@ -1016,7 +1095,7 @@ class RepertoirePage(QWidget):
             return None
         if self.trainer is None or self.trainer.rep is not rep:
             self.trainer = RepertoireTrainer(
-                rep, self.store, self.human_model(), new_per_day=self._new_per_day()
+                rep, self.store, self.human_model(), new_per_day=self._new_per_day(), now=self.clock()
             )
         return self.trainer
 
@@ -1034,13 +1113,20 @@ class RepertoirePage(QWidget):
         trainer.set_model(self.human_model())  # a escolha atual do adversário
         now = self.clock()
         self._clear_suggestion()
-        return self._run_bg("treino", lambda: trainer.new_session(now))
+        self._train_req += 1
+        req = self._train_req
+        return self._run_bg("treino", lambda: (req, trainer.new_session(now)))
 
-    def _begin_session(self, session: TrainingSession | None) -> None:
+    def _begin_session(self, result: tuple[int, TrainingSession | None]) -> None:
+        req, session = result
+        if req != self._train_req:  # "Parar treino" durante o sorteio: a linha sorteada é descartada
+            self.msg.setText("Treino parado: a linha sorteada foi descartada.")
+            return
         if session is None or self.rep is None:
             self.train_head.setText("Nada para treinar")
             return
         self.session = session
+        self._line_done = False
         self._token += 1
         self.redo.clear()
         self.game.new_game(self.rep.color, start=chess.Board(session.root_fen))
@@ -1114,10 +1200,13 @@ class RepertoirePage(QWidget):
         self.last_attempt = a
         if a.correct:
             self.board.set_arrows([])
+            step = s.steps[s.ply - 1]
             if a.recorded is not None:
                 note = f" · nota {a.recorded} registrada"
-            elif s.steps[s.ply - 1].errors:
+            elif step.errors:
                 note = ""  # o erro já foi registrado
+            elif step.graded_today:
+                note = " · já revisado hoje: não muda o agendamento"
             elif s.mode == SessionMode.RELEARN:
                 note = " · reforço do dia: não muda o agendamento"
             elif s.mode == SessionMode.AHEAD:
@@ -1139,11 +1228,21 @@ class RepertoirePage(QWidget):
         self.board.update()
 
     def _session_finished(self) -> None:
+        """Fim da linha: o resumo fica na tela e a página volta ao modo edição (árvore, Voltar,
+        Remover, Buracos...) na posição final; "Próxima linha" sorteia outra."""
         s = self.session
         if s is None:
             return
-        self.model.controls = set()
+        self.session = None
+        self._line_done = True
+        self._token += 1
+        self.model.controls = {chess.WHITE, chess.BLACK}
+        self.model.selected = None
         self.hint_btn.setEnabled(False)
+        self.stop_btn.setEnabled(False)
+        for w in self._edit_widgets:
+            w.setEnabled(not self.busy)
+        self._refresh_position()
         if s.end_reason == EndReason.UNPREPARED and s.unprepared_fen is not None:
             self.train_head.setText("Você ainda não preparou isto")
             self.train_detail.setText(
@@ -1153,12 +1252,14 @@ class RepertoirePage(QWidget):
             self.request_suggestion(s.root_fen, s.moves)
         else:
             self.train_head.setText("Linha concluída ✔")
-            self.train_detail.setText(s.summary())
-        self.refresh()
+            self.train_detail.setText(s.summary() + " · Explore a posição ou treine a próxima linha.")
+        self._refresh_content()
 
     def stop_training(self) -> None:
         self.session = None
+        self._line_done = False
         self._token += 1
+        self._train_req += 1  # um sorteio em andamento (próxima linha) é descartado ao terminar
         self.model.controls = {chess.WHITE, chess.BLACK}
         self.model.selected = None
         self.stop_btn.setEnabled(False)
@@ -1167,7 +1268,7 @@ class RepertoirePage(QWidget):
             w.setEnabled(not self.busy)
         self.train_head.setText("Treino parado — explore a posição ou treine de novo")
         self._refresh_position()
-        self.refresh()
+        self._refresh_content()
 
     # ================================================================ geral
     def _refresh_stats(self) -> None:
@@ -1177,25 +1278,68 @@ class RepertoirePage(QWidget):
         now = self.clock()
         st = self.store.stats(rep.id, now)
         trainer = self._ensure_trainer()
-        due = trainer.due_count(now) if trainer is not None else 0
-        self.due_now = due
+        reviews, new = trainer.due_counts(now) if trainer is not None else (0, 0)
+        self.due_now = reviews + new
         self.stats_lbl.setText(
-            f"<b>{rep.label}</b> · {len(rep)} posições<br>{st.text()}"
+            f"<b>{rep.label}</b> · {_plural(len(rep), 'posição', 'posições')}<br>{st.text()}"
             + ("<br><i>sanguessuga = lance esquecido 4 vezes ou mais</i>" if st.leeches else "")
         )
-        finished = self.session is not None and self.session.finished
-        self.train_btn.setText(f"{'Próxima linha' if finished else 'Treinar'} ({due} vencidos)")
+        parts = ([_plural(reviews, "revisão", "revisões")] if reviews else []) + (
+            [_plural(new, "novo", "novos")] if new else []
+        )
+        label = "Próxima linha" if self._line_done else "Treinar"
+        self.train_btn.setText(f"{label} ({' + '.join(parts) or 'nada vencido'})")
 
-    def refresh(self) -> None:
-        """Atualiza árvore, estatísticas e contagem de vencidos (chamado ao abrir a página)."""
+    def _fill_opponents(self) -> None:
+        """(Re)monta o combo de adversários — Maia por rating, livro e os jogadores observados até
+        agora (a página Aprendizado e o Monitor acrescentam jogadores com o app aberto)."""
+        first = not self._opponents_filled
+        self._opponents_filled = True
+        if first:
+            wanted = self.services.settings.extra.get("repertoire.opponent", 1500)
+        else:
+            wanted = self.opp_cb.currentData()
+        self.opp_cb.blockSignals(True)
+        self.opp_cb.clear()
+        for r in available_ratings():
+            self.opp_cb.addItem(f"Maia {r} + livro (humano ~{r})", r)
+        self.opp_cb.addItem("Livro de aberturas (popularidade)", 0)
+        for label, key in observed_opponent_options():
+            self.opp_cb.addItem(label, key)
+        idx = self.opp_cb.findData(wanted)
+        self.opp_cb.setCurrentIndex(idx if idx >= 0 else 0)
+        self.opp_cb.blockSignals(False)
+        if not first and self.opp_cb.currentData() != wanted:
+            self._opponent_changed()  # o jogador escolhido sumiu (apagado na página Aprendizado)
+
+    def _refresh_content(self) -> None:
+        """Árvore, estatísticas e contagem de vencidos (depois de cada mudança)."""
         self._refresh_tree()
         self._refresh_stats()
+
+    def refresh(self) -> None:
+        """Ao abrir a página: adversários observados, árvore, estatísticas e vencidos."""
+        self._fill_opponents()
+        self._refresh_content()
 
     def shutdown(self) -> None:
         self._stop.set()
         self.session = None
         self._token += 1
-        self._close_human()
+        self._train_req += 1
+        models = [m for m in (*self._retired, self._human) if m is not None]
+        self._retired, self._human, self._human_key = [], None, None
+        if self._busy is None:
+            for m in models:
+                close_model(m)
+        elif models:
+            # a tarefa de fundo ainda pode estar no meio de uma consulta: fecha sem travar a
+            # interface (o modelo fechado não reabre o lc0 — ``MaiaModel.close``)
+            def close_all() -> None:
+                for m in models:
+                    close_model(m)
+
+            threading.Thread(target=close_all, name="argus-repertorio-fechar", daemon=True).start()
 
 
 def _card_status(c: Card, now: float) -> str:

@@ -3,7 +3,9 @@
 * ``rep_repertoires``: nome e cor de cada repertório;
 * ``rep_roots`` / ``rep_nodes``: o grafo de posições (EPD), com o seu lance e as respostas;
 * ``rep_cards``: um cartão SM-2 por posição sua com lance preparado (``argus.chess.srs``);
-* ``rep_reviews``: histórico de notas (retenção, lances novos do dia).
+* ``rep_reviews``: histórico de notas (retenção, lances novos do dia);
+* ``rep_practice``: treinos que NÃO mexem no agendamento (reforço do dia, treino adiantado, cartão
+  já revisado hoje) — com ``rep_reviews`` do dia, dizem o que ainda precisa de reforço hoje.
 
 ``save`` sincroniza os cartões com o repertório: posição nova → cartão novo; lance preparado
 trocado → cartão recomeça; posição removida → cartão apagado. O relógio é injetável.
@@ -45,11 +47,16 @@ CREATE TABLE IF NOT EXISTS rep_reviews (
     ts REAL NOT NULL, grade INTEGER NOT NULL, reps_before INTEGER NOT NULL, interval REAL NOT NULL,
     ease REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS rep_reviews_by_rep ON rep_reviews (rep_id, ts);
+CREATE TABLE IF NOT EXISTS rep_practice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, rep_id INTEGER NOT NULL, epd TEXT NOT NULL, ts REAL NOT NULL,
+    grade INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rep_practice_by_rep ON rep_practice (rep_id, ts);
 """
 
 _CARD_COLS = "epd, move_uci, ease, interval, due, reps, lapses, last_review, first_review, created"
 DEFAULT_NAME = "Meu repertório"
 RETENTION_DAYS = 30
+RELEARN_BELOW = 4  # SM-2, passo 7: repetir hoje o que ficou abaixo de 4
 
 
 @dataclass(frozen=True)
@@ -90,11 +97,17 @@ class RepertoireStats:
     def text(self) -> str:
         ret = "—" if self.retention is None else f"{self.retention:.0%}"
         return (
-            f"{self.cards} cartões · {self.learned} aprendidos ({self.mature} maduros) · "
-            f"{self.due_today} vencidos hoje · {self.new} novos · "
-            f"retenção {ret} ({self.reviews_30d} revisões em 30 dias)"
-            + (f" · {self.leeches} sanguessuga(s)" if self.leeches else "")
+            f"{_plural(self.cards, 'cartão', 'cartões')} · {_plural(self.learned, 'aprendido', 'aprendidos')} "
+            f"({_plural(self.mature, 'maduro', 'maduros')}) · "
+            f"{_plural(self.due_today, 'revisão vencida', 'revisões vencidas')} hoje · "
+            f"{_plural(self.new, 'novo', 'novos')} · "
+            f"retenção {ret} ({_plural(self.reviews_30d, 'revisão', 'revisões')} em 30 dias)"
+            + (f" · {_plural(self.leeches, 'sanguessuga', 'sanguessugas')}" if self.leeches else "")
         )
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 def _row_to_card(r: Sequence[Any]) -> Card:
@@ -164,7 +177,7 @@ class RepertoireStore:
 
     def delete(self, rep_id: int) -> None:
         with self._lock, self._connect() as con:
-            for table in ("rep_roots", "rep_nodes", "rep_cards", "rep_reviews"):
+            for table in ("rep_roots", "rep_nodes", "rep_cards", "rep_reviews", "rep_practice"):
                 con.execute(f"DELETE FROM {table} WHERE rep_id = ?", (rep_id,))
             con.execute("DELETE FROM rep_repertoires WHERE id = ?", (rep_id,))
 
@@ -290,6 +303,32 @@ class RepertoireStore:
                 (rep_id, since),
             ).fetchall()
         return [Review(r[0], r[1], float(r[2]), int(r[3]), int(r[4]), float(r[5]), float(r[6])) for r in rows]
+
+    def practice(self, rep_id: int, key: str, quality: int, now: float | None = None) -> None:
+        """Registra um treino que não mexe no agendamento SM-2 (reforço, adiantado, já revisado hoje)."""
+        with self._lock, self._connect() as con:
+            con.execute(
+                "INSERT INTO rep_practice (rep_id, epd, ts, grade) VALUES (?,?,?,?)",
+                (rep_id, key, self._now(now), int(quality)),
+            )
+
+    def relearn_keys(self, rep_id: int, since: float) -> list[str]:
+        """Cartões cuja ÚLTIMA nota desde ``since`` (revisão SM-2 ou treino sem agendamento) ficou
+        abaixo de 4: o reforço do dia, na ordem do primeiro tropeço."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT epd, ts, grade, 0 AS src, id FROM rep_reviews WHERE rep_id = ? AND ts >= ? "
+                "UNION ALL SELECT epd, ts, grade, 1 AS src, id FROM rep_practice WHERE rep_id = ? AND ts >= ? "
+                "ORDER BY ts, src, id",
+                (rep_id, since, rep_id, since),
+            ).fetchall()
+        last: dict[str, int] = {}
+        first_slip: dict[str, int] = {}
+        for i, (key, _ts, grade, _src, _id) in enumerate(rows):
+            last[key] = int(grade)
+            if int(grade) < RELEARN_BELOW:
+                first_slip.setdefault(key, i)
+        return sorted((k for k, g in last.items() if g < RELEARN_BELOW), key=lambda k: first_slip[k])
 
     def new_introduced_since(self, rep_id: int, since: float) -> int:
         """Quantos cartões tiveram a 1ª revisão a partir de ``since`` (limite de novos por dia)."""

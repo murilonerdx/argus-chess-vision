@@ -2,6 +2,9 @@
 
 Fica no mesmo ``argus.sqlite3`` do progresso, em tabelas próprias (``obs_*``). Na primeira vez,
 os SEUS lances já registrados para o Rival (``human_moves``) entram como lances observados de "Você".
+Cada partida guarda também o ADVERSÁRIO de quem foi observado (``obs_games.opponent``; em bancos
+antigos, preenchido a partir dos cabeçalhos White/Black do PGN), para separar quem jogou contra
+você (Monitor) de jogadores importados por PGN.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ CREATE TABLE IF NOT EXISTS obs_moves (
 CREATE TABLE IF NOT EXISTS obs_games (
     id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL, player TEXT NOT NULL, color TEXT NOT NULL,
     source TEXT NOT NULL, pgn TEXT NOT NULL, moves_key TEXT NOT NULL, studied INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (player, color, moves_key));
+    opponent TEXT, UNIQUE (player, color, moves_key));
 CREATE TABLE IF NOT EXISTS obs_decisions (
     game_id INTEGER NOT NULL, ply INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (game_id, ply));
 CREATE TABLE IF NOT EXISTS obs_profiles (player TEXT PRIMARY KEY, updated REAL NOT NULL, data TEXT NOT NULL);
@@ -88,6 +91,7 @@ class ObservationStore:
         with self._connect() as con:
             con.executescript(_SCHEMA)
             self._migrate_human_moves(con)
+            self._migrate_opponent(con)
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +112,21 @@ class ObservationStore:
             (YOU,),
         )
 
+    @staticmethod
+    def _migrate_opponent(con: sqlite3.Connection) -> None:
+        """Bancos de antes da coluna ``opponent``: cria e preenche pelos cabeçalhos do PGN."""
+        cols = {r[1] for r in con.execute("PRAGMA table_info(obs_games)")}
+        if "opponent" not in cols:
+            con.execute("ALTER TABLE obs_games ADD COLUMN opponent TEXT")
+        rows = con.execute("SELECT id, color, pgn FROM obs_games WHERE opponent IS NULL").fetchall()
+        updates = []
+        for gid, color, pgn in rows:
+            headers = chess.pgn.read_headers(io.StringIO(pgn))
+            side = "Black" if color == "w" else "White"
+            name = headers.get(side, "?") if headers is not None else "?"
+            updates.append(((name or "?").strip() or "?", gid))
+        con.executemany("UPDATE obs_games SET opponent = ? WHERE id = ?", updates)
+
     # ------------------------------------------------------------------ gravação
     def add_game(
         self,
@@ -123,6 +142,7 @@ class ObservationStore:
         Devolve o id da partida, ou None se for curta demais ou já estiver guardada.
         """
         player = player.strip() or "?"
+        opponent = opponent.strip() or "?"
         if len(board.move_stack) < MIN_PLIES:
             return None
         root = board.root()
@@ -138,7 +158,8 @@ class ObservationStore:
             replay.push(mv)
         with self._lock, self._connect() as con:
             cur = con.execute(
-                "INSERT OR IGNORE INTO obs_games (created, player, color, source, pgn, moves_key) VALUES (?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO obs_games (created, player, color, source, pgn, moves_key, opponent) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (
                     time.time(),
                     player,
@@ -146,6 +167,7 @@ class ObservationStore:
                     source,
                     game_pgn(board, white, black, source),
                     moves_key,
+                    opponent,
                 ),
             )
             if cur.rowcount != 1:
@@ -294,6 +316,29 @@ class ObservationStore:
 
     def replies_except(self, player: str):  # type: ignore[no-untyped-def]
         return lambda board: self.moves_except(player, board)
+
+    def opponents_of(self, player: str) -> list[str]:
+        """Jogadores observados em partidas CONTRA ``player`` (ex.: os seus adversários no Monitor);
+        quem só entrou por PGN, jogando contra outras pessoas, fica de fora."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT DISTINCT player FROM obs_games WHERE opponent = ? AND player <> ?", (player, player)
+            ).fetchall()
+        return sorted((r[0] for r in rows), key=str.lower)
+
+    def moves_against(self, player: str, board: chess.Board) -> list[tuple[str, int, float]]:
+        """Lances, nesta posição, dos jogadores que já jogaram contra ``player`` (``opponents_of``)."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT move_uci, SUM(count), SUM(total_loss) FROM obs_moves WHERE position_key = ? AND player IN "
+                "(SELECT DISTINCT player FROM obs_games WHERE opponent = ? AND player <> ?) GROUP BY move_uci",
+                (board.epd(), player, player),
+            ).fetchall()
+        return [(r[0], int(r[1]), float(r[2]) / max(1, int(r[1]))) for r in rows]
+
+    def replies_against(self, player: str):  # type: ignore[no-untyped-def]
+        """Função ``board -> lances`` dos adversários reais de ``player`` (``moves_against``)."""
+        return lambda board: self.moves_against(player, board)
 
     def replies_of(self, player: str | None):  # type: ignore[no-untyped-def]
         """Função ``board -> lances`` para ``ObservedBook``/``ObservedModel``."""

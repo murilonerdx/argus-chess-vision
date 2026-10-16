@@ -4,13 +4,16 @@ Um cartão é uma posição do repertório em que é a SUA vez, com o lance prep
 0 a 5 (o treinador usa 5 = acerto de primeira, 3 = acerto após dica, 1 = erro):
 
 * nota ≥ 3: repetições + 1; intervalo 1 dia, depois 6 dias, depois ``⌈intervalo × facilidade⌉``;
-* nota < 3: repetições voltam a 0 e o intervalo a 1 dia (um **lapso** se o cartão já tinha sido
-  revisado antes; com 4 lapsos ou mais o cartão é uma "sanguessuga");
+* nota < 3: repetições voltam a 0 e o intervalo a 1 dia (um **lapso** se o cartão estava aprendido,
+  isto é, com repetições ≥ 1 — errar de novo antes de reaprender não conta outro; com 4 lapsos ou
+  mais o cartão é uma "sanguessuga");
 * facilidade ``EF ← EF + 0,1 − (5 − q)(0,08 + (5 − q)·0,02)``, nunca abaixo de 1,3.
 
 O tempo é sempre passado explicitamente (``now``, segundos desde a época) para que os testes
 possam injetar datas. "Vencido" é por dia do calendário local (como no Anki): um cartão que vence
-hoje às 18 h já aparece de manhã. Ver ``docs/decisions/0014-opening-repertoire-spaced-repetition.md``.
+hoje às 18 h já aparece de manhã. O vencimento soma dias do calendário (a mesma hora, N dias
+depois), não N × 24 h, então o horário de verão não muda o dia. Ver
+``docs/decisions/0014-opening-repertoire-spaced-repetition.md``.
 """
 
 from __future__ import annotations
@@ -41,6 +44,15 @@ def day_end(now: float) -> float:
     """Meia-noite (hora local) do dia SEGUINTE a ``now`` (fim exclusivo do dia)."""
     d = _dt.datetime.fromtimestamp(now).date() + _dt.timedelta(days=1)
     return _dt.datetime.combine(d, _dt.time()).timestamp()
+
+
+def add_days(now: float, days: float) -> float:
+    """``now`` mais ``days`` dias do CALENDÁRIO local (mesma hora do relógio): num dia de 23 h ou
+    25 h (horário de verão) o vencimento continua caindo no dia certo."""
+    whole = math.floor(days)
+    t = _dt.datetime.fromtimestamp(now)
+    later = _dt.datetime.combine(t.date() + _dt.timedelta(days=whole), t.time())
+    return later.timestamp() + (days - whole) * DAY
 
 
 @dataclass(frozen=True)
@@ -98,7 +110,9 @@ def sm2(card: Card, quality: int, now: float) -> Card:
     """Aplica uma revisão com nota ``quality`` (0–5) em ``now`` e devolve o cartão atualizado.
 
     Variante "de livro-texto" (a mesma das descrições usuais do SM-2): o intervalo novo usa a
-    facilidade ANTERIOR à revisão e a facilidade é atualizada em toda nota, inclusive < 3."""
+    facilidade ANTERIOR à revisão e a facilidade é atualizada em toda nota, inclusive < 3. Lapso só
+    quando o cartão estava aprendido (``reps`` ≥ 1), como no Anki: um cartão novo ou ainda não
+    reaprendido que erra de novo não soma outro."""
     q = max(0, min(5, int(quality)))
     if q >= 3:
         reps = card.reps + 1
@@ -113,13 +127,13 @@ def sm2(card: Card, quality: int, now: float) -> Card:
     else:
         reps = 0
         interval = 1.0
-        lapses = card.lapses + (0 if card.is_new else 1)
+        lapses = card.lapses + (1 if card.reps > 0 else 0)
     ease = max(MIN_EASE, card.ease + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
     return replace(
         card,
         ease=round(ease, 4),
         interval=interval,
-        due=now + interval * DAY,
+        due=add_days(now, interval),
         reps=reps,
         lapses=lapses,
         last_review=now,

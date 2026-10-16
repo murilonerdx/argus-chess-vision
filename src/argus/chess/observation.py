@@ -22,6 +22,8 @@ adversário é como estudar as partidas dele). Nada disso aparece no Monitor dur
 
 from __future__ import annotations
 
+import heapq
+import itertools
 import json
 import logging
 import math
@@ -595,32 +597,36 @@ def observed_lines(
 ) -> list[list[str]]:
     """Linhas de repertório montadas SÓ com o que foi observado: na sua vez, o seu lance mais
     jogado; na vez do adversário, as respostas que adversários reais já deram (até ``max_branch``,
-    as mais frequentes). Cada linha termina onde acaba o que se viu (ou em ``max_plies``)."""
+    as mais frequentes). Cada linha termina onde acaba o que se viu (ou em ``max_plies``).
+
+    A expansão é pela FREQUÊNCIA (melhor primeiro): o alcance de um caminho é o produto das
+    frequências relativas das respostas do adversário (o seu lance passa 100%), e as
+    ``max_lines`` linhas são as de maior alcance — uma resposta comum nunca fica de fora porque
+    uma rara, vista antes na ordem dos lances, gastou o limite em sub-variações."""
     out: list[list[str]] = []
     root = start.copy() if start is not None else chess.Board()
 
     def legal(board: chess.Board, rows: list[tuple[str, int, float]]) -> list[tuple[str, int]]:
         ok = {m.uci() for m in board.legal_moves}
-        return sorted(((u, c) for u, c, _ in rows if u in ok and c > 0), key=lambda kv: -kv[1])
+        return sorted(((u, c) for u, c, _ in rows if u in ok and c > 0), key=lambda kv: (-kv[1], kv[0]))
 
-    def walk(board: chess.Board, path: list[str]) -> None:
-        if len(out) >= max_lines:
-            return
+    tie = itertools.count()
+    heap: list[tuple[float, int, list[str]]] = [(-1.0, next(tie), [])]  # (-alcance, desempate, caminho)
+    while heap and len(out) < max_lines:
+        neg, _, path = heapq.heappop(heap)
+        board = root.copy(stack=False)
+        for uci in path:
+            board.push_uci(uci)
         options = legal(board, (mine if board.turn == color else theirs)(board))
-        if board.turn == color:
-            options = options[:1]
-        else:
-            options = options[:max_branch]
+        total = sum(c for _, c in options)
+        options = options[:1] if board.turn == color else options[:max_branch]
         if not options or len(path) >= max_plies:
             if path:
                 out.append(path)
-            return
-        for uci, _count in options:
-            board.push_uci(uci)
-            walk(board, [*path, uci])
-            board.pop()
-
-    walk(root, [])
+            continue
+        for uci, count in options:
+            share = 1.0 if board.turn == color else count / total
+            heapq.heappush(heap, (neg * share, next(tie), [*path, uci]))
     # só faz sentido se houver ao menos um lance SEU na linha
     first_mine = 0 if root.turn == color else 1
     return [ln for ln in out if len(ln) > first_mine]

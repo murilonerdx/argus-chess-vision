@@ -94,3 +94,27 @@ def test_stats_learned_due_and_retention(tmp_path):
     assert [c.key for c in store.due(rep.id, t1)] == [keys[3], keys[2]]  # o novo venceu antes
     assert store.ensure_default(chess.BLACK).name == "Meu repertório"
     assert store.ensure_default(chess.WHITE).id == rep.id
+
+
+def test_practice_and_relearn_of_the_day(tmp_path):
+    """M4: o reforço do dia sai do banco — a ÚLTIMA nota de hoje de cada cartão (revisão SM-2 ou
+    treino sem agendamento) abaixo de 4, na ordem do primeiro tropeço."""
+    store = RepertoireStore(tmp_path / "r.sqlite3", clock=lambda: T0)
+    rep = Repertoire("Italiana", chess.WHITE)
+    rep.add_line(START, ucis("e4 e5 Nf3 Nc6 Bc4"))
+    store.save(rep)
+    assert rep.id is not None
+    a, b, c = (k for k, _ in rep.cards())
+    store.grade(rep.id, a, 5, T0 - DAY)  # ontem: não conta
+    store.grade(rep.id, b, 1, T0 - DAY)
+    store.grade(rep.id, c, 3, T0 + 10)
+    store.grade(rep.id, a, 1, T0 + 20)
+    store.practice(rep.id, b, 1, T0 + 30)
+    assert store.relearn_keys(rep.id, T0) == [c, a, b]
+    store.practice(rep.id, c, 5, T0 + 40)  # reforço de primeira: sai
+    store.practice(rep.id, a, 3, T0 + 50)  # com dica: continua
+    assert store.relearn_keys(rep.id, T0) == [a, b]
+    assert [r.grade for r in store.reviews(rep.id, T0)] == [3, 1]  # treinos não viram revisões
+    assert store.stats(rep.id, T0 + 60).reviews_30d == 1  # só a revisão de ``a`` (aprendido); treinos não
+    store.delete(rep.id)
+    assert store.relearn_keys(rep.id, T0) == []

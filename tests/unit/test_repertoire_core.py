@@ -213,6 +213,89 @@ def test_holes_sum_transpositions_and_suggest():
     assert rep.holes(m, 0.1, stop=stop) == []
 
 
+def test_hole_report_says_when_the_search_was_stopped():
+    """L7: busca cancelada devolve o que achou até ali COM o aviso de que é parcial."""
+    rep = Repertoire("e4", chess.WHITE)
+    rep.add_line(START, ucis("e4 e5 Nf3"))
+    full = rep.hole_report(_hole_model(), 0.1)
+    assert not full.stopped and [h.reply_san for h in full.holes] == [
+        h.reply_san for h in rep.holes(_hole_model())
+    ]
+    stop = threading.Event()
+    stop.set()
+    cut = rep.hole_report(_hole_model(), 0.1, stop=stop)
+    assert cut.stopped and cut.holes == []
+    calls = []
+
+    class StopAfterFirst:  # o usuário cancela durante a 1ª consulta ao modelo
+        name = "cancela"
+
+        def reply_distribution(self, board: chess.Board) -> dict[str, float]:
+            calls.append(board.epd())
+            stop.set()
+            return _hole_model().reply_distribution(board)
+
+    stop.clear()
+    part = rep.hole_report(StopAfterFirst(), 0.1, stop=stop)
+    assert part.stopped and len(calls) == 1 and 0 < len(part.holes) < len(full.holes)
+    # interrompido só nas sugestões do motor: a lista está completa, mas o aviso continua
+    eng = FakeEngine()
+    stop.clear()
+
+    class StopAtSuggestion(FakeEngine):
+        def analyse(self, board, position_id, profile):  # type: ignore[no-untyped-def]
+            stop.set()
+            return eng.analyse(board, position_id, profile)
+
+    sugg = rep.hole_report(_hole_model(), 0.1, engine=StopAtSuggestion(), suggest_top=3, stop=stop)
+    assert sugg.stopped and len(sugg.holes) == len(full.holes)
+    assert [h.suggestion is not None for h in sugg.holes[:3]] == [True, False, False]
+
+
+def test_holes_root_reached_from_another_root_is_not_counted_twice():
+    """L10: uma raiz que a posição inicial também alcança só recebe o alcance dos pais (antes,
+    1,0 + o que chegava por eles: 60% para um buraco que vale 0,5 × 0,4 = 20%)."""
+    rep = Repertoire("r", chess.WHITE)
+    mid = board_after("e4 e5 Nf3 Nc6")  # linha começada no meio (ex.: do Planejador)
+    rep.add_line(mid.fen(), ucis("Bb5 a6 Ba4", mid.fen()))
+    rep.add_line(START, ucis("e4 e5 Nf3 Nc6 Bb5"))  # depois, a mesma posição desde o início
+    rep.add_line(START, ucis("e4 c5 Nf3"))
+    assert len(rep.roots) == 2
+    m = FakeHuman()
+    m.set(board_after("e4"), {"e7e5": 0.5, "c7c5": 0.5})
+    m.set(board_after("e4 e5 Nf3 Nc6 Bb5"), {"a7a6": 0.6, "g8f6": 0.4})
+    m.set(board_after("e4 c5 Nf3"), {"d7d6": 0.5, "b8c6": 0.5})
+    holes = {h.reply_san: h for h in rep.holes(m, 0.1)}
+    assert {k: round(h.reach, 4) for k, h in holes.items()} == {"Nc6": 0.25, "d6": 0.25, "Nf6": 0.2}
+    assert holes["Nf6"].root_fen == START and holes["Nf6"].path_uci == tuple(ucis("e4 e5 Nf3 Nc6 Bb5"))
+    assert sum(h.reach for h in holes.values()) <= 1.0
+    # sem a linha desde o início, a raiz do meio volta a valer 100%
+    alone = Repertoire("r", chess.WHITE)
+    alone.add_line(mid.fen(), ucis("Bb5 a6 Ba4", mid.fen()))
+    assert [round(h.reach, 4) for h in alone.holes(m, 0.1)] == [0.4]
+
+
+def test_graph_walks_reuse_child_keys(monkeypatch):
+    """L11: depois que as arestas foram vistas, percorrer o grafo (profundidade, linhas, ordem
+    topológica) não refaz tabuleiros nem calcula EPD de novo."""
+    import argus.chess.repertoire as repertoire
+
+    rep = Repertoire("e4", chess.WHITE)
+    rep.import_pgn("1. e4 e5 (1... c5 2. Nf3 d6 (2... Nc6 3. d4)) 2. Nf3 Nc6 3. Bb5 *")
+    loaded = Repertoire("e4", chess.WHITE)  # como vem do banco: sem nada calculado
+    loaded.nodes, loaded.roots = rep.copy().nodes, list(rep.roots)
+    expected = loaded.depths()
+    calls = []
+    real = repertoire.key_of
+    monkeypatch.setattr(repertoire, "key_of", lambda b: calls.append(1) or real(b))
+    for r in (rep, loaded, rep.copy()):
+        assert r.depths() == expected
+        r.lines()
+        r._topo_order()
+        r.parents()
+    assert calls == []
+
+
 def test_holes_uniform_when_model_does_not_know():
     rep = Repertoire("e4", chess.WHITE)
     rep.add_line(START, ucis("e4 e5 Nf3"))
