@@ -1,4 +1,5 @@
-"""Jogar & Treinar: torneio entre personalidades, seu rating/conquistas e treino dos seus erros."""
+"""Jogar & Treinar: torneio entre personalidades, seu rating/conquistas e Táticas & Finais
+(exercícios de vários lances, fábrica de exercícios, rating de táticas e finais contra o motor)."""
 
 from __future__ import annotations
 
@@ -6,8 +7,7 @@ import logging
 import threading
 import time
 
-import chess
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,11 +33,9 @@ from PySide6.QtWidgets import (
 from argus.chess.maia import available_ratings
 from argus.chess.openings import book_if_ready
 from argus.chess.personality import PERSONALITIES
-from argus.domain.types import Orientation
-from argus.sandbox.game import SandboxBoardModel, SandboxGame
 from argus.sandbox.tournament import BotSpec, TournamentResult, run_tournament
-from argus.storage.progress import ACHIEVEMENTS, YOU, ProgressStore, Puzzle
-from argus.ui.components.chess_board_widget import ChessBoardWidget
+from argus.storage.progress import ACHIEVEMENTS, YOU, ProgressStore
+from argus.ui.pages.tactics_tab import TacticsAndEndgames
 from argus.ui.session_manager import SessionManager
 
 log = logging.getLogger(__name__)
@@ -114,7 +112,10 @@ class PlayPage(QWidget):
         root.addWidget(self.tabs, 1)
         self.tabs.addTab(self._build_tournament(), "Torneio de personalidades")
         self.tabs.addTab(self._build_rating(), "Seu rating e conquistas")
-        self.tabs.addTab(self._build_puzzles(), "Treino dos seus erros")
+        self.tactics_page = TacticsAndEndgames(self.progress, sessions.services.make_engine)
+        self.tactics = self.tactics_page.exercises
+        self.endgames = self.tactics_page.endgames
+        self.tabs.addTab(self.tactics_page, "Táticas & Finais")
         self.tabs.currentChanged.connect(lambda _i: self.refresh())
         self.refresh()
 
@@ -314,140 +315,6 @@ class PlayPage(QWidget):
         lay.addLayout(right, 2)
         return w
 
-    # ============================================================ exercícios
-    def _build_puzzles(self) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        self.pz_game = SandboxGame()
-        self.pz_model = SandboxBoardModel(self.pz_game)
-        self.pz_board = ChessBoardWidget()
-        self.pz_board.coordinates = True
-        self.pz_board.set_model(self.pz_model)
-        self.pz_board.moveMade.connect(self._pz_moved)
-        lay.addWidget(self.pz_board, 3)
-        side = QVBoxLayout()
-        self.pz_head = QLabel("")
-        self.pz_head.setStyleSheet("font-size: 14pt; font-weight: 700;")
-        self.pz_head.setWordWrap(True)
-        side.addWidget(self.pz_head)
-        self.pz_detail = QLabel("")
-        self.pz_detail.setWordWrap(True)
-        side.addWidget(self.pz_detail)
-        row = QHBoxLayout()
-        for text, slot in (
-            ("Próximo", self.next_puzzle),
-            ("Mostrar solução", self.show_solution),
-            ("Tentar de novo", self.retry_puzzle),
-        ):
-            b = QPushButton(text)
-            b.clicked.connect(slot)
-            row.addWidget(b)
-        side.addLayout(row)
-        self.pz_stats = QLabel("")
-        self.pz_stats.setObjectName("Muted")
-        side.addWidget(self.pz_stats)
-        how = QLabel(
-            "Os exercícios vêm das posições em que VOCÊ errou (erro ou erro grave) no Monitor (com 'Eu jogo "
-            "de' definido) e nas suas partidas no Laboratório. Vale qualquer lance a até 0,5 peão do melhor."
-        )
-        how.setObjectName("Muted")
-        how.setWordWrap(True)
-        side.addWidget(how)
-        side.addStretch(1)
-        lay.addLayout(side, 2)
-        self._pz: Puzzle | None = None
-        self._pz_queue: list[Puzzle] = []
-        self._pz_solved_now = False
-        return w
-
-    def next_puzzle(self) -> None:
-        if self.progress is None:
-            return
-        if not self._pz_queue:
-            self._pz_queue = self.progress.puzzles(only_unsolved=True) or self.progress.puzzles()
-        if not self._pz_queue:
-            self._pz = None
-            self.pz_head.setText("Nenhum exercício ainda")
-            self.pz_detail.setText(
-                "Jogue partidas com sua cor definida: cada erro seu vira um exercício aqui."
-            )
-            return
-        self._pz = self._pz_queue.pop(0)
-        self._load_puzzle()
-
-    def _load_puzzle(self) -> None:
-        pz = self._pz
-        if pz is None:
-            return
-        board = chess.Board(pz.fen)
-        self.pz_game.new_game(board.turn, start=board)
-        self.pz_model.orientation = (
-            Orientation.WHITE_BOTTOM if board.turn == chess.WHITE else Orientation.BLACK_BOTTOM
-        )
-        self.pz_model.controls = {board.turn}
-        self.pz_model.selected = None
-        self.pz_board.set_model(self.pz_model)
-        self.pz_board.set_arrows([])
-        side = "Brancas" if board.turn == chess.WHITE else "Pretas"
-        self.pz_head.setText(f"Jogam as {side}: ache um lance melhor")
-        self.pz_detail.setText(
-            f"Na partida você jogou <b>{pz.played_san}</b> aqui e perdeu {pz.loss_cp / 100:.1f} peão."
-            f" Origem: {pz.source}. Tentativas: {pz.attempts}."
-        )
-        self._pz_solved_now = False
-
-    def _pz_moved(self) -> None:
-        pz = self._pz
-        _board, last, _ = self.pz_game.snapshot()
-        if pz is None or last is None or self.progress is None:
-            return
-        ok = self.progress.attempt_puzzle(pz.id, last.uci())
-        before = chess.Board(pz.fen)
-        san = before.san(last)
-        if ok:
-            self._pz_solved_now = True
-            streak = self.progress.bump("puzzle_streak")
-            self.pz_head.setText(f"Correto! {san} ✔")
-            best = before.san(chess.Move.from_uci(pz.best_uci))
-            msg = (
-                f"O melhor do motor era {best}."
-                if pz.best_uci != last.uci()
-                else "Era exatamente o melhor lance."
-            )
-            if streak >= 5 and self.progress.unlock("puzzle5"):
-                msg += f" 🏆 {ACHIEVEMENTS['puzzle5'][0]}"
-            self.pz_detail.setText(msg + f" Sequência: {streak:.0f}.")
-        else:
-            self.progress.bump("puzzle_streak", reset=True)
-            self.pz_head.setText(f"{san} não resolve — tente de novo")
-            QTimer.singleShot(700, self.retry_puzzle)
-        self._refresh_pz_stats()
-
-    def retry_puzzle(self) -> None:
-        if self._pz is not None:
-            self._load_puzzle()
-
-    def show_solution(self) -> None:
-        pz = self._pz
-        if pz is None:
-            return
-        mv = chess.Move.from_uci(pz.best_uci)
-        from argus.ui.components.chess_board_widget import BoardArrow
-
-        self.pz_board.set_arrows([BoardArrow(mv.from_square, mv.to_square, "#3fb950", "solução")])
-        board = chess.Board(pz.fen)
-        alts = [board.san(chess.Move.from_uci(u)) for u in pz.accepted]
-        self.pz_detail.setText(f"Solução: <b>{board.san(mv)}</b>. Também valiam: {', '.join(alts)}.")
-
-    def _refresh_pz_stats(self) -> None:
-        if self.progress is None:
-            return
-        all_pz = self.progress.puzzles()
-        solved = sum(p.solved for p in all_pz)
-        self.pz_stats.setText(
-            f"{solved}/{len(all_pz)} resolvidos · sequência atual {self.progress.counter('puzzle_streak'):.0f}"
-        )
-
     # ================================================================= geral
     def refresh(self) -> None:
         if self.progress is None:
@@ -470,9 +337,8 @@ class PlayPage(QWidget):
             if not when:
                 item.setForeground(QColor("#8b97a5"))
             self.ach_list.addItem(item)
-        self._refresh_pz_stats()
-        if self._pz is None:
-            self.next_puzzle()
+        self.tactics_page.refresh()
 
     def shutdown(self) -> None:
         self._tour_stop.set()
+        self.tactics_page.shutdown()

@@ -377,6 +377,137 @@ class ProgressStore:
             )
             return cur.rowcount == 1
 
+    # --- táticas ---
+    # Rating de táticas (Glicko-2, contas em chess/puzzle_rating.py), revisões espaçadas dos exercícios
+    # errados, registro das tentativas e partidas salvas já colhidas pela fábrica de exercícios.
+    # Tabelas próprias, criadas na primeira chamada deste bloco (o resto da classe não muda).
+    _TACTICS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tactics_players (
+    name TEXT PRIMARY KEY, rating REAL NOT NULL, rd REAL NOT NULL, vol REAL NOT NULL, updated REAL NOT NULL,
+    rated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS puzzle_reviews (puzzle_id INTEGER PRIMARY KEY, stage INTEGER NOT NULL, due REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS puzzle_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, puzzle_id INTEGER NOT NULL, solved INTEGER NOT NULL,
+    score REAL NOT NULL, rated INTEGER NOT NULL, user_rating REAL, puzzle_rating REAL);
+CREATE TABLE IF NOT EXISTS tactics_harvested (session_id TEXT PRIMARY KEY, ts REAL NOT NULL, found INTEGER NOT NULL);
+"""
+    _tactics_schema_ready = False
+
+    def _tactics_connect(self) -> sqlite3.Connection:
+        con = self._connect()
+        if not self._tactics_schema_ready:
+            con.executescript(self._TACTICS_SCHEMA)
+            self._tactics_schema_ready = True
+        return con
+
+    def tactics_player(self, name: str) -> tuple[float, float, float, float, int] | None:
+        """(rating, RD, volatilidade, última atualização, tentativas avaliadas) ou None."""
+        with self._lock, self._tactics_connect() as con:
+            row = con.execute(
+                "SELECT rating, rd, vol, updated, rated FROM tactics_players WHERE name = ?", (name,)
+            ).fetchone()
+        return (float(row[0]), float(row[1]), float(row[2]), float(row[3]), int(row[4])) if row else None
+
+    def puzzle_state(self, puzzle_id: int) -> tuple[float, float, int, bool] | None:
+        """(rating, RD, tentativas, resolvido) do exercício ou None."""
+        with self._lock, self._connect() as con:
+            row = con.execute(
+                "SELECT rating, rd, attempts, solved FROM puzzles WHERE id = ?", (puzzle_id,)
+            ).fetchone()
+        return (float(row[0]), float(row[1]), int(row[2]), bool(row[3])) if row else None
+
+    def puzzle_reviews(self) -> dict[int, tuple[int, float]]:
+        """exercício → (estágio, vencimento em epoch s) das revisões pendentes."""
+        with self._lock, self._tactics_connect() as con:
+            rows = con.execute("SELECT puzzle_id, stage, due FROM puzzle_reviews").fetchall()
+        return {int(r[0]): (int(r[1]), float(r[2])) for r in rows}
+
+    def save_puzzle_attempt(
+        self,
+        puzzle_id: int,
+        solved: bool,
+        score: float,
+        now: float,
+        *,
+        player: tuple[str, float, float, float] | None = None,
+        puzzle_rating: tuple[float, float] | None = None,
+        set_review: bool = False,
+        review: tuple[int, float] | None = None,
+    ) -> None:
+        """Grava uma tentativa numa transação: tentativas/resolvido e o registro; com ``player``
+        (nome, rating, RD, vol) e ``puzzle_rating`` (rating, RD) os ratings novos — o seu também vai
+        para a tabela de ratings e o histórico; com ``set_review`` agenda (``review``) ou tira da
+        fila (``review=None``) a revisão do exercício."""
+        with self._lock, self._tactics_connect() as con:
+            con.execute(
+                "UPDATE puzzles SET attempts = attempts + 1, solved = MAX(solved, ?) WHERE id = ?",
+                (1 if solved else 0, puzzle_id),
+            )
+            if puzzle_rating is not None:
+                con.execute("UPDATE puzzles SET rating = ?, rd = ? WHERE id = ?", (*puzzle_rating, puzzle_id))
+            if player is not None:
+                name, rating, rd, vol = player
+                con.execute(
+                    "INSERT INTO tactics_players (name, rating, rd, vol, updated, rated) VALUES (?,?,?,?,?,1) "
+                    "ON CONFLICT(name) DO UPDATE SET rating = excluded.rating, rd = excluded.rd, "
+                    "vol = excluded.vol, updated = excluded.updated, rated = rated + 1",
+                    (name, rating, rd, vol, now),
+                )
+                games = int(
+                    con.execute("SELECT rated FROM tactics_players WHERE name = ?", (name,)).fetchone()[0]
+                )
+                con.execute(
+                    "INSERT INTO ratings (name, rating, games) VALUES (?,?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET rating = excluded.rating, games = excluded.games",
+                    (name, rating, games),
+                )
+                con.execute(
+                    "INSERT INTO rating_history (ts, name, rating) VALUES (?,?,?)", (now, name, rating)
+                )
+            if set_review:
+                if review is None:
+                    con.execute("DELETE FROM puzzle_reviews WHERE puzzle_id = ?", (puzzle_id,))
+                else:
+                    con.execute(
+                        "INSERT OR REPLACE INTO puzzle_reviews (puzzle_id, stage, due) VALUES (?,?,?)",
+                        (puzzle_id, review[0], review[1]),
+                    )
+            con.execute(
+                "INSERT INTO puzzle_attempts (ts, puzzle_id, solved, score, rated, user_rating, puzzle_rating) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    now,
+                    puzzle_id,
+                    1 if solved else 0,
+                    score,
+                    1 if player is not None else 0,
+                    player[1] if player is not None else None,
+                    puzzle_rating[0] if puzzle_rating is not None else None,
+                ),
+            )
+
+    def puzzle_attempt_log(self, limit: int = 50) -> list[tuple[float, int, bool, float, bool]]:
+        """Últimas tentativas: (instante, exercício, resolvido, pontuação, valeu rating)."""
+        with self._lock, self._tactics_connect() as con:
+            rows = con.execute(
+                "SELECT ts, puzzle_id, solved, score, rated FROM puzzle_attempts ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [(float(r[0]), int(r[1]), bool(r[2]), float(r[3]), bool(r[4])) for r in rows]
+
+    def harvested_sessions(self) -> set[str]:
+        """Partidas salvas (``SessionStore``) que a fábrica de exercícios já varreu."""
+        with self._lock, self._tactics_connect() as con:
+            rows = con.execute("SELECT session_id FROM tactics_harvested").fetchall()
+        return {str(r[0]) for r in rows}
+
+    def mark_session_harvested(self, session_id: str, found: int, now: float | None = None) -> None:
+        with self._lock, self._tactics_connect() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO tactics_harvested (session_id, ts, found) VALUES (?,?,?)",
+                (session_id, time.time() if now is None else now, found),
+            )
+
     # --------------------------------------------------- seus lances (Rival)
     def record_human_moves(
         self, board: chess.Board, human: chess.Color, reviews: dict[int, MoveReview]
