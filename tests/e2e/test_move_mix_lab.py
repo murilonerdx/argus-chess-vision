@@ -13,6 +13,10 @@ pytestmark = [pytest.mark.stockfish, pytest.mark.slow]
 def test_lab_mix_bots_play_and_say_where_each_move_came_from(qgui) -> None:
     win, page = _window(qgui)
     try:
+        # estilos explícitos: o Laboratório lembra o último (ex.: um espelho escolhido noutro teste), e
+        # espelhos de propósito não usam a mistura
+        page.agent_pers.setCurrentIndex(page.agent_pers.findData("equilibrado"))
+        page.opp_pers.setCurrentIndex(page.opp_pers.findData("equilibrado"))
         page.agent_level.setCurrentIndex(page.agent_level.findData("custom"))
         page.agent_strength.setValue(70)
         page.opp_level.setCurrentIndex(page.opp_level.findData("custom"))
