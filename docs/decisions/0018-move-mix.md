@@ -51,16 +51,30 @@ experiência começando vazia: 0–2 por bloco de 4 partidas (as posições só 
 Leitura: 50/30/20 fica entre Força 85 e 95; 20/20/60 perto de Força 65 — mais "razoáveis" = bot mais
 fraco, então os pesos fazem o papel do controle de força.
 
-Série longa (80 partidas, 50/30/20 contra Força 60, experiência começando vazia): lances "aprendidos"
-jogados por bloco de 20 partidas = 2, 7, 8 e 4 (0,3% → 1,4% dos lances). O peso de 30% quase
-nunca encontra lance aprendido na posição e passa para as outras fontes: em bot × bot as posições só
-se repetem nos primeiros lances. O resumo de cada partida mostra a mistura efetiva.
+**Generalização por estrutura de peões.** Série longa (80 partidas, 50/30/20 contra Força 60,
+experiência começando vazia), lances "aprendidos" jogados por bloco de 20 partidas:
+
+| Experiência usada | Blocos 1–4 | Último bloco | Placar contra Força 85 (16 partidas) |
+|---|---|---|---|
+| só a posição exata | 2, 7, 8, 4 | 0,7% dos lances | 65,6% |
+| + estrutura completa | 2, 7, 8, 7 | 1,4% | 71,9% |
+| + estrutura completa, centro c–f e centro d–e (atual) | 16, 31, 30, 48 | **8,0%** | 75,0% |
+
+Só com a posição exata (ou a estrutura completa) o peso de 30% quase nunca encontrava lance aprendido
+e passava para as outras fontes: fora da amostra (treino com as partidas 1–60, teste nas 61–80), só
+4,8% das posições tinham um lance vencedor conhecido pela estrutura completa, contra 13,6% pelo
+centro c–f e 40,6% pelo centro d–e. Com os três níveis (peso 0,5 / 0,3 / 0,15 da posição exata, o
+mais específico vence) o "aprendido" cresce com a experiência e a força não caiu (75,0% contra
+Força 85, dentro do ruído de 16 partidas). Os lances aprendidos por estrutura grossa perdem mais em
+média (≈ 47–52 cp contra ≈ 28–36 cp dos da posição exata), ainda menos que os "razoáveis" (≈ 74 cp).
+O resumo de cada partida mostra a mistura efetiva.
 
 **Consequências e limites.**
 * Com a mistura ligada, a força vem dos pesos, não do controle de força: o pior lance possível é um
   "razoável" (−1,5), então o bot nunca entrega uma peça de graça como os níveis baixos fazem.
-* Em partidas bot × bot as posições só se repetem na abertura, então a experiência gera poucos
-  lances "aprendidos" (ver a medição); as partidas observadas (Monitor/PGN) alimentam essa fonte
-  muito mais, porque pessoas repetem as próprias aberturas.
+* Posições idênticas só se repetem na abertura; o que generaliza é a estrutura de peões, que é uma
+  evidência mais fraca (um lance que venceu com os mesmos peões d/e pode não servir noutra posição) —
+  por isso o peso menor e a checagem do motor. As partidas observadas (Monitor/PGN) alimentam a fonte
+  "aprendido" pela posição exata, porque pessoas repetem as próprias aberturas.
 * Um lance aprendido fora das ≥ 12 linhas do motor não é jogado (não há avaliação para garantir que
   não é um erro grave).
