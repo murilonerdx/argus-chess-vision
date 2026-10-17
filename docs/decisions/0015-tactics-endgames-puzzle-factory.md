@@ -120,10 +120,29 @@ joga em janelas de terceiros e nada dá dicas de partidas ao vivo.
 
 ## Consequências e limites
 
-* A qualidade dos exercícios depende de 0,15–0,2 s de análise: táticas profundas podem escapar e,
-  raramente, um "lance único" pode não ser em análise mais longa.
+* A busca usa 0,15–0,2 s por posição: táticas profundas podem escapar. Os candidatos achados são
+  conferidos com 1 s (``verify_time_s``) antes de virar exercício — ver "Revisão" abaixo.
 * "Ataque descoberto" e "sacrifício" são heurísticas de etiqueta, não prova; temas como espeto,
   desvio ou xeque duplo não existem.
 * Exercícios de vários lances só aceitam a linha do motor (e qualquer mate imediato); uma alternativa
   equivalente no meio da solução conta como erro.
 * As avaliações de final sem tabelas (sobretudo T+P × T e B+C × R) são do Stockfish em pouco tempo.
+
+## Revisão adversarial (2026-10-17)
+
+Achado confirmado: com só a análise curta, parte dos exercícios da fábrica não tinha lance único numa
+análise longa — "mate contra +12" contava como único (o ramo de mate ignorava o gap limitado) e a
+"virada" passava em posições que já estavam decididas antes do lance do adversário. Correções:
+
+1. no ramo de mate, a alternativa precisa ficar `gap_cp` atrás pelo valor limitado (mate = +10);
+2. posição ≥ +5 antes do lance do adversário (`DECIDED_CP`) não vira exercício;
+3. cada candidato é conferido com análise de 1 s: o 1º lance precisa continuar o melhor e único, e a
+   solução é cortada no primeiro passo que deixa de ser único.
+
+Medição nas MESMAS partidas salvas pelo revisor (3 sementes da fábrica), cada passo dos exercícios
+reconferido de forma independente com 2 s MultiPV 2:
+
+| Versão | Exercícios | Falham na conferência de 2 s | Tempo da colheita |
+|---|---|---|---|
+| só 1 e 2 (sem conferência funda) | 16 | 4 (25%) | 192 s |
+| 1 + 2 + 3 (atual, padrão da fábrica) | 13 | **0** | 229 s (+19%) |
