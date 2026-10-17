@@ -67,3 +67,24 @@ class FakeHuman:
 
     def reply_distribution(self, board: chess.Board) -> dict[str, float]:
         return dict(self.dist)
+
+
+class DeepFakeEngine(FakeEngine):
+    """Como ``FakeEngine``, mas análises de ``deep_s`` segundos ou mais usam ``deep`` (quando a
+    posição está lá): imita a análise curta que oscila e a conferência mais funda."""
+
+    def __init__(self, table: dict[str, list[Row]], deep: dict[str, list[Row]], deep_s: float = 1.0) -> None:
+        super().__init__(table)
+        self.deep = deep
+        self.deep_s = deep_s
+        self.deep_calls = 0
+
+    def analyse(self, board: chess.Board, position_id: str, profile: AnalysisProfile) -> EngineAnalysis:
+        if profile.time_s >= self.deep_s and board.epd() in self.deep:
+            self.deep_calls += 1
+            shallow, self.table = self.table, {**self.table, board.epd(): self.deep[board.epd()]}
+            try:
+                return super().analyse(board, position_id, profile)
+            finally:
+                self.table = shallow
+        return super().analyse(board, position_id, profile)

@@ -84,6 +84,7 @@ class PuzzleFactory:
         make_engine: Callable[[], StockfishClient | None],
         bot_time_s: float = 0.05,
         tactic_time_s: float = 0.15,
+        verify_time_s: float | None = 1.0,  # conferência dos candidatos (análise curta oscila)
         strengths: tuple[int, int] = (35, 60),
         max_plies: int = 160,
         make_rater: Callable[[], HumanModel | None] | None = default_rater,
@@ -95,6 +96,7 @@ class PuzzleFactory:
         self.make_engine = make_engine
         self.bot_time_s = bot_time_s
         self.tactic_time_s = tactic_time_s
+        self.verify_time_s = verify_time_s
         self.strengths = strengths
         self.max_plies = max_plies
         self.make_rater = make_rater
@@ -207,7 +209,15 @@ class PuzzleFactory:
             black.close()
         if result == "*" and self._stop.is_set():
             return 0
-        tactics = harvest_game(board, client, self.tactic_time_s, rater=rater, stop=self._stop, min_ply=4)
+        tactics = harvest_game(
+            board,
+            client,
+            self.tactic_time_s,
+            rater=rater,
+            stop=self._stop,
+            min_ply=4,
+            verify_time_s=self.verify_time_s,
+        )
         self.stats.games += 1
         self.stats.positions += len(board.move_stack) + 1
         added = self._save_all(tactics)
@@ -246,7 +256,14 @@ class PuzzleFactory:
                 self.store.mark_session_harvested(rec.id, 0)
                 continue
             t0 = time.perf_counter()
-            tactics = harvest_game(board, client, self.tactic_time_s, rater=rater, stop=self._stop)
+            tactics = harvest_game(
+                board,
+                client,
+                self.tactic_time_s,
+                rater=rater,
+                stop=self._stop,
+                verify_time_s=self.verify_time_s,
+            )
             added += self._save_all(tactics)
             if self._stop.is_set():
                 break  # varredura interrompida: a partida fica para a próxima vez

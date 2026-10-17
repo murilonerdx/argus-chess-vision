@@ -178,3 +178,48 @@ def test_harvest_respects_stop():
 @pytest.mark.parametrize("fen", [FORK, LEGAL, HANG])
 def test_test_positions_are_legal(fen):
     assert chess.Board(fen).is_valid()
+
+
+def test_mate_against_a_huge_advantage_is_not_a_unique_move():
+    """Revisão adversarial: "mate contra +12" contava como lance único; a análise funda achava mate
+    nos dois. Agora vale o mesmo gap limitado de sempre (mate = +10)."""
+    b = chess.Board(LEGAL)
+    huge = FakeEngine({b.epd(): [(["d5f6", "g7f6", "c4f7"], None, 2), (["e5f7", "e8f7"], 1200, None)]})
+    assert find_tactic(b, huge) is None
+    table = {
+        b.epd(): [(["d5f6", "g7f6", "c4f7"], None, 2), (["e5f7", "e8f7"], 840, None)],
+        epd_after(LEGAL, ["d5f6", "g7f6"]): [(["c4f7"], None, 1), (["e5f7"], 300, None)],
+    }
+    t = find_tactic(b, FakeEngine(table))  # +10 − 8,4 = 1,6 peão ≥ 1,5: único
+    assert t is not None and t.solution == ("d5f6", "g7f6", "c4f7")
+
+
+def test_already_decided_position_is_not_a_tactic():
+    table = {epd_after(FORK): [(["d5f6", "g8g7", "f6d7"], 1500, None), (["g2g3"], -470, None)]}
+    from argus.chess.tactics import DECIDED_CP
+
+    assert find_tactic(chess.Board(FORK), FakeEngine(table), prev_value_cp=DECIDED_CP) is None
+    assert find_tactic(chess.Board(FORK), FakeEngine(table), prev_value_cp=100) is not None
+
+
+def test_verification_discards_unstable_candidates_and_cuts_steps():
+    from tests.unit.tactics_fakes import DeepFakeEngine
+
+    shallow = _fork_table()
+    # a análise funda vê outro lance tão bom quanto: o candidato é descartado
+    tie = DeepFakeEngine(
+        shallow, {epd_after(FORK): [(["d5f6", "g8g7"], 450, None), (["e1e8", "a8e8"], 420, None)]}
+    )
+    assert find_tactic(chess.Board(FORK), tie, verify_time_s=1.0) is None
+    assert tie.deep_calls == 1
+    # o 1º lance se mantém, o 2º deixa de ser único: a solução é cortada no 1º
+    mid = epd_after(FORK, ["d5f6", "g8g7"])
+    cut = DeepFakeEngine(shallow, {mid: [(["f6d7", "a8a5"], 460, None), (["f6e8", "a8e8"], 400, None)]})
+    t = find_tactic(chess.Board(FORK), cut, verify_time_s=1.0)
+    assert t is not None and t.solution == ("d5f6",)
+    # nada muda na análise funda: a solução inteira fica; sem verify_time_s não há conferência
+    same = DeepFakeEngine(shallow, {})
+    t2 = find_tactic(chess.Board(FORK), same, verify_time_s=1.0)
+    assert t2 is not None and t2.solution == ("d5f6", "g8g7", "f6d7")
+    plain = DeepFakeEngine(shallow, {epd_after(FORK): [(["g2g3"], 900, None), (["d5f6"], 0, None)]})
+    assert find_tactic(chess.Board(FORK), plain) is not None and plain.deep_calls == 0

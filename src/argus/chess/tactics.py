@@ -41,6 +41,9 @@ CLAMP_CP = 1000  # avaliações limitadas a ±10 peões antes de comparar
 MATE_SCORE = MATE_CP - 1000  # a partir daqui o valor é mate
 MIN_ADVANTAGE_CP = 200  # depois do 1º lance quem resolve precisa estar claramente melhor
 MATERIAL_GAIN_CP = 200  # lance não forçante só conta se a linha ganhar ≥ 2 peões de material
+# posição que já estava decidida antes do lance do adversário (≥ +5 para quem resolve) não vira
+# exercício: a "virada" ali é só oscilação da análise curta (revisão adversarial, ADR 0015)
+DECIDED_CP = 500
 RATING_MIN, RATING_MAX = 600.0, 2600.0
 EXTRA_MOVE_RATING = 150.0  # cada lance a mais do jogador na solução
 RATER_RATING = 1500  # rating do modelo humano usado na estimativa (Maia 1500)
@@ -117,9 +120,11 @@ def _step(board: chess.Board, analysis: EngineAnalysis, gap_cp: int) -> _Step | 
         return _Step(best, v1, 0, False, False)
     gap = _clamp(v1) - _clamp(v2)
     if v1 >= MATE_SCORE:
-        # mate: único se a alternativa não mantém mate; no mate em 1 qualquer mate vale (o
-        # exercício aceita todos), então ele sempre conta
-        unique = (best.mate is not None and abs(best.mate) == 1) or v2 < MATE_SCORE
+        # mate: no mate em 1 qualquer mate vale (o exercício aceita todos), então sempre conta;
+        # senão a alternativa precisa NÃO manter o mate E ficar ``gap_cp`` atrás pelo valor
+        # limitado — "mate contra +12" não é lance único (a análise mais funda costuma achar
+        # mate nos dois)
+        unique = (best.mate is not None and abs(best.mate) == 1) or (v2 < MATE_SCORE and gap >= gap_cp)
     else:
         unique = gap >= gap_cp
     return _Step(best, v1, gap, unique, False)
@@ -297,6 +302,7 @@ def find_tactic(
     prev_value_cp: int | None = None,
     analysis: EngineAnalysis | None = None,
     position_id: str = "tatica",
+    verify_time_s: float | None = None,
 ) -> Tactic | None:
     """Tática a partir de ``board`` (quem joga resolve) ou ``None``.
 
@@ -304,6 +310,12 @@ def find_tactic(
     adversário. Se dada, exige uma virada de ≥ ``gap_cp`` — a oportunidade nasceu do lance dele;
     isso descarta recapturas óbvias e posições que já estavam ganhas. ``analysis``: análise MultiPV 2
     já feita desta posição (evita repeti-la ao varrer uma partida).
+
+    ``verify_time_s``: confere cada candidato com análises mais longas antes de aceitá-lo (análises
+    curtas oscilam: na revisão, ~15% dos exercícios da fábrica a 0,15 s não eram únicos a 5 s). O 1º
+    lance precisa continuar o melhor e único, a posição anterior não pode já estar decidida, e a
+    solução é cortada no primeiro passo que deixar de ser único. Candidatos são raros, então o custo
+    é pequeno.
     """
     if board.is_game_over() or board.legal_moves.count() < 2:
         return None
@@ -314,7 +326,9 @@ def find_tactic(
     step = _step(board, first, gap_cp)
     if step is None or not step.unique or step.forced or step.value < MIN_ADVANTAGE_CP:
         return None
-    if prev_value_cp is not None and _clamp(step.value) - _clamp(prev_value_cp) < gap_cp:
+    if prev_value_cp is not None and (
+        _clamp(step.value) - _clamp(prev_value_cp) < gap_cp or prev_value_cp >= DECIDED_CP
+    ):
         return None
     color = board.turn
     move = chess.Move.from_uci(step.best.moves_uci[0])
@@ -355,6 +369,14 @@ def find_tactic(
         mates.pop()
         del solution[-2:]
 
+    if verify_time_s is not None:
+        kept = _verify(
+            board, solution, mates, engine, verify_time_s, gap_cp, prev_value_cp is not None, position_id
+        )
+        if kept == 0:
+            return None
+        solution = solution[: 2 * kept - 1]
+        mates = mates[:kept]
     accepted = tuple(mating_moves(board)) if mates[0] else (move.uci(),)
     rating, by = estimate_rating(board, solution, accepted, rater)
     return Tactic(
@@ -367,6 +389,52 @@ def find_tactic(
         accepted,
         by,
     )
+
+
+def _verify(
+    board: chess.Board,
+    solution: list[str],
+    mates: list[bool],
+    engine: TacticEngine,
+    time_s: float,
+    gap_cp: int,
+    check_prev: bool,
+    position_id: str,
+) -> int:
+    """Quantos lances do jogador da ``solution`` se mantêm com análises de ``time_s`` (0 = descarta).
+
+    Lances que já dão mate não precisam de conferência (o exercício aceita qualquer mate)."""
+    color = board.turn
+    profile = AnalysisProfile("tatica-conferencia", time_s, 2)
+    prev: int | None = None
+    if check_prev and board.move_stack:
+        before = board.copy()
+        before.pop()
+        a = engine.analyse(
+            before, f"{position_id}-conf-antes", AnalysisProfile("tatica-conferencia", time_s, 1)
+        )
+        prev = line_value(a.lines[0], color) if a.lines else None
+        if prev is not None and _clamp(prev) >= DECIDED_CP:
+            return 0
+    b = board.copy()
+    kept = 0
+    for i in range(0, len(solution), 2):
+        mv = solution[i]
+        if not mates[i // 2]:
+            step = _step(b, engine.analyse(b, f"{position_id}-conf-{i}", profile), gap_cp)
+            ok = step is not None and step.unique and step.best.moves_uci[0] == mv
+            if i == 0:
+                if not ok or step is None or step.value < MIN_ADVANTAGE_CP:
+                    return 0
+                if prev is not None and _clamp(step.value) - _clamp(prev) < gap_cp:
+                    return 0
+            elif not ok:
+                break
+        kept += 1
+        b.push_uci(mv)
+        if i + 1 < len(solution):
+            b.push_uci(solution[i + 1])
+    return kept
 
 
 def _reply(
@@ -394,6 +462,7 @@ def harvest_game(
     stop: threading.Event | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     min_ply: int = 0,
+    verify_time_s: float | None = None,
 ) -> list[Tactic]:
     """Táticas das posições da partida em ``board`` (seus lances em ``move_stack``).
 
@@ -419,7 +488,16 @@ def harvest_game(
             value = line_value(a.lines[0], replay.turn) if a.lines else None
             if ply >= min_ply and ply > skip_until:
                 t = find_tactic(
-                    replay, engine, time_s, gap_cp, max_solver_moves, rater, prev, a, f"colheita-{ply}"
+                    replay,
+                    engine,
+                    time_s,
+                    gap_cp,
+                    max_solver_moves,
+                    rater,
+                    prev,
+                    a,
+                    f"colheita-{ply}",
+                    verify_time_s=verify_time_s,
                 )
                 if t is not None:
                     found.append(
