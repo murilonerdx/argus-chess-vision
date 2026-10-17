@@ -4,7 +4,8 @@ Cada sessão treina uma LINHA:
 
 1. escolhe o cartão-alvo: o vencido mais atrasado (revisões antes de lances novos; novos do mais
    raso para o mais fundo, com limite diário opcional); sem vencidos, repete hoje o que ficou
-   abaixo de 4 (passo 7 do SM-2, sem mexer no agendamento) e, por fim, adianta o mais próximo;
+   abaixo de 4 (passo 7 do SM-2, sem mexer no agendamento) e, por fim, adianta o mais próximo
+   (em rodízio: o que não foi treinado adiantado há mais tempo);
 2. monta o caminho desde o início do repertório até o alvo: o seu lance é o preparado e a
    resposta do ADVERSÁRIO é sorteada pelo modelo humano **restrito às arestas do repertório** que
    levam ao alvo (pesos do modelo; uniforme se ele não souber) — transposições variam a linha;
@@ -13,8 +14,12 @@ Cada sessão treina uma LINHA:
 
 Nas suas vezes você precisa jogar o lance preparado: acerto de primeira = 5, acerto após dica =
 3, erro = 1 (``argus.chess.srs``). Acertos só entram no SM-2 para cartões vencidos/novos numa
-sessão de revisão; erros entram sempre (menos no reforço do dia). Lances novos são mostrados
-antes (contam como dica).
+sessão de revisão; erros entram sempre (menos no reforço do dia). No máximo UMA nota SM-2 por
+cartão por dia: depois dela, o cartão só é treinado (``CardBook.practice``), então um dia ruim
+não vira vários lapsos. Lances novos são mostrados antes (contam como dica).
+
+O reforço do dia é derivado do que foi gravado hoje (``CardBook.relearn_keys``), então trocar de
+repertório ou reabrir o app não o perde.
 
 O adversário é qualquer ``HumanModel`` (padrão: ``human_model.default_model``, Maia + livro) e
 pode ser trocado em tempo de execução (``RepertoireTrainer.set_model``). A linha é sorteada no
@@ -25,6 +30,7 @@ início da sessão (chamar fora da thread da interface: a Maia roda o lc0). Sem 
 from __future__ import annotations
 
 import enum
+import itertools
 import logging
 import random
 from collections import deque
@@ -47,6 +53,10 @@ class CardBook(Protocol):
     def cards(self, rep_id: int) -> list[Card]: ...
 
     def grade(self, rep_id: int, key: str, quality: int, now: float | None = None) -> Card | None: ...
+
+    def practice(self, rep_id: int, key: str, quality: int, now: float | None = None) -> None: ...
+
+    def relearn_keys(self, rep_id: int, since: float) -> list[str]: ...
 
     def new_introduced_since(self, rep_id: int, since: float) -> int: ...
 
@@ -75,6 +85,7 @@ class Step:
     san: str
     new: bool  # cartão nunca revisado: o lance é mostrado antes (vale como dica)
     gradable: bool  # um acerto entra no SM-2
+    graded_today: bool = False  # o cartão já levou a nota SM-2 de hoje: nada mais entra no agendamento
     hint: bool = False
     errors: int = 0
     quality: int | None = None  # nota final pela regra 5/3/1
@@ -92,7 +103,8 @@ class Attempt:
     message: str
 
 
-Recorder = Callable[[Step, int, bool, float], None]  # (passo, nota, registrar no SM-2?, agora)
+# (passo, nota, registrar no SM-2?, agora) -> entrou no SM-2?
+Recorder = Callable[[Step, int, bool, float], bool]
 
 
 class TrainingSession:
@@ -184,9 +196,8 @@ class TrainingSession:
                 msg = f"Isso: {step.san}. Na próxima, de primeira!"
             else:
                 quality = GRADE_AFTER_HINT if step.hint else GRADE_FIRST_TRY
-                store = self.mode == SessionMode.REVIEW and step.gradable
-                rec = quality if store else None
-                self._record(step, quality, store, now)
+                want = self.mode == SessionMode.REVIEW and step.gradable
+                rec = quality if self._record(step, quality, want, now) else None
                 msg = f"Correto: {step.san}" + (" (com dica)" if step.hint else " de primeira!")
             step.quality = quality
             if rec is not None:
@@ -196,11 +207,10 @@ class TrainingSession:
         step.errors += 1
         rec = None
         if step.errors == 1:
-            store = self.mode != SessionMode.RELEARN
-            rec = GRADE_WRONG if store else None
+            want = self.mode != SessionMode.RELEARN and not step.graded_today
+            rec = GRADE_WRONG if self._record(step, GRADE_WRONG, want, now) else None
             if rec is not None:
                 step.recorded = rec
-            self._record(step, GRADE_WRONG, store, now)
         msg = f"{played} não é o seu lance preparado — o preparado é {step.san}. Jogue-o para continuar."
         return Attempt(False, GRADE_WRONG, rec, step.move_uci, step.san, played, msg)
 
@@ -227,7 +237,8 @@ class PlannedLine:
 
 class RepertoireTrainer:
     """Escolhe o que treinar e monta as sessões. ``model`` (o adversário) pode ser trocado a
-    qualquer momento (``set_model``); vale a partir da próxima sessão."""
+    qualquer momento (``set_model``); vale a partir da próxima sessão. Com ``now``, o reforço do
+    dia (``relearn``) já vem do banco na criação; sem ele, no primeiro uso."""
 
     def __init__(
         self,
@@ -237,6 +248,7 @@ class RepertoireTrainer:
         rng: random.Random | None = None,
         new_per_day: int | None = None,
         max_after: int = 6,
+        now: float | None = None,
     ) -> None:
         if rep.id is None:
             raise ValueError("Salve o repertório antes de treinar (sem id)")
@@ -248,7 +260,14 @@ class RepertoireTrainer:
         self.rng = rng or random.Random()
         self.new_per_day = new_per_day
         self.max_after = max_after
-        self.relearn: list[str] = []  # cartões abaixo de 4 nesta sessão de estudo (passo 7 do SM-2)
+        # cartões abaixo de 4 hoje (passo 7 do SM-2): recarregado do banco quando o dia muda
+        self.relearn: list[str] = []
+        self._relearn_day: float | None = None
+        self._graded: dict[str, float] = {}  # cartão -> dia (início) da nota SM-2 dada por este treinador
+        self._ahead_seen: dict[str, int] = {}  # cartão -> ordem em que foi alvo adiantado (rodízio)
+        self._seq = itertools.count()
+        if now is not None:
+            self._sync_relearn(now)
 
     def set_model(self, model: HumanModel) -> None:
         """Troca o modelo que sorteia as respostas do adversário (ex.: um modelo aprendido
@@ -290,10 +309,35 @@ class RepertoireTrainer:
             new = new[: max(0, self.new_per_day - seen)]
         return reviews + new
 
+    def due_counts(self, now: float) -> tuple[int, int]:
+        """(revisões vencidas, novos liberados hoje) — a contagem da fila sem ordená-la (a ordem
+        precisa da profundidade de cada posição; contar não)."""
+        cards = self.cards().values()
+        reviews = sum(1 for c in cards if not c.is_new and c.is_due(now))
+        new = sum(1 for c in cards if c.is_new)
+        if self.new_per_day is not None:
+            seen = self.book.new_introduced_since(self.rep_id, day_start(now))
+            new = min(new, max(0, self.new_per_day - seen))
+        return reviews, new
+
     def due_count(self, now: float) -> int:
-        return len(self.queue(now))
+        return sum(self.due_counts(now))
+
+    def _sync_relearn(self, now: float) -> None:
+        """No primeiro uso do dia, o reforço vem do banco (notas e treinos de hoje)."""
+        today = day_start(now)
+        if self._relearn_day != today:
+            self._relearn_day = today
+            self.relearn = self.book.relearn_keys(self.rep_id, today)
+
+    def _graded_today(self, key: str, card: Card | None, now: float) -> bool:
+        today = day_start(now)
+        if self._graded.get(key) == today:
+            return True
+        return card is not None and card.last_review is not None and card.last_review >= today
 
     def next_target(self, now: float) -> tuple[str, SessionMode] | None:
+        self._sync_relearn(now)
         q = self.queue(now)
         if q:
             return q[0].key, SessionMode.REVIEW
@@ -303,7 +347,11 @@ class RepertoireTrainer:
             return self.relearn[0], SessionMode.RELEARN
         reviewed = [c for c in cards.values() if not c.is_new]
         if reviewed:
-            return min(reviewed, key=lambda c: c.due).key, SessionMode.AHEAD
+            # rodízio: o que nunca foi alvo adiantado (ou há mais tempo) primeiro; depois o mais
+            # próximo de vencer (sem isso, como o acerto adiantado não muda o agendamento, o
+            # mesmo cartão seria escolhido em toda "próxima linha")
+            best = min(reviewed, key=lambda c: (self._ahead_seen.get(c.key, -1), c.due, c.key))
+            return best.key, SessionMode.AHEAD
         if cards:  # só novos além do limite do dia: você pediu para treinar, então introduz
             depth = self.rep.depths()
             return min(
@@ -319,6 +367,9 @@ class RepertoireTrainer:
         return self.session_for(target[0], target[1], now)
 
     def session_for(self, key: str, mode: SessionMode, now: float) -> TrainingSession:
+        self._sync_relearn(now)
+        if mode == SessionMode.AHEAD:
+            self._ahead_seen[key] = next(self._seq)
         line = self.plan_line(key)
         cards = self.cards()
         steps: dict[int, Step] = {}
@@ -328,8 +379,13 @@ class RepertoireTrainer:
                 k = key_of(b)
                 card = cards.get(k)
                 is_new = card is not None and card.is_new and mode != SessionMode.RELEARN
-                gradable = card is not None and (card.is_new or card.is_due(now) or i == line.target_ply)
-                steps[i] = Step(i, k, uci, b.san(chess.Move.from_uci(uci)), is_new, gradable)
+                today = self._graded_today(k, card, now)
+                gradable = (
+                    card is not None
+                    and not today
+                    and (card.is_new or card.is_due(now) or i == line.target_ply)
+                )
+                steps[i] = Step(i, k, uci, b.san(chess.Move.from_uci(uci)), is_new, gradable, today)
             b.push(chess.Move.from_uci(uci))
         return TrainingSession(
             self.rep.color,
@@ -344,15 +400,26 @@ class RepertoireTrainer:
             self._on_quality,
         )
 
-    def _on_quality(self, step: Step, quality: int, store: bool, now: float) -> None:
-        """Chamado uma vez por vez sua: no 1º erro (nota 1) ou no acerto sem erro (5 ou 3)."""
+    def _on_quality(self, step: Step, quality: int, store: bool, now: float) -> bool:
+        """Chamado uma vez por vez sua: no 1º erro (nota 1) ou no acerto sem erro (5 ou 3). Grava a
+        nota no SM-2 (se ``store`` e o cartão ainda não tiver a nota de hoje) ou como treino sem
+        agendamento; devolve se entrou no SM-2."""
+        if store and self._graded.get(step.key) == day_start(now):
+            store = False  # outra sessão (sorteada antes) já deu a nota de hoje a este cartão
+            step.graded_today = True
         if store:
-            self.book.grade(self.rep_id, step.key, quality, now)
+            store = self.book.grade(self.rep_id, step.key, quality, now) is not None
+        if store:
+            self._graded[step.key] = day_start(now)
+        else:
+            self.book.practice(self.rep_id, step.key, quality, now)
+        self._sync_relearn(now)
         if quality < 4:
             if step.key not in self.relearn:
                 self.relearn.append(step.key)
         elif step.key in self.relearn:
             self.relearn.remove(step.key)
+        return store
 
     # ----------------------------------------------------------------- caminho
     def _sample(self, board: chess.Board, options: list[str]) -> str:

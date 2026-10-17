@@ -51,12 +51,16 @@ def top_p(dist: dict[str, float], p: float = 0.95, max_moves: int = 8) -> dict[s
 
 
 class MaiaModel:
-    """Rede Maia via lc0 (criada sob demanda; ``available`` diz se há lc0 + pesos)."""
+    """Rede Maia via lc0 (criada sob demanda; ``available`` diz se há lc0 + pesos).
+
+    ``close`` é definitivo: depois dele o modelo não sabe mais nada ({}) e nunca reabre o lc0 —
+    uma thread que ainda o usava não deixa um processo órfão para trás."""
 
     def __init__(self, rating: int = 1500) -> None:
         self.rating = rating
         self.name = f"Maia {rating}"
         self._client: object = None
+        self._closed = False
         self._lock = threading.Lock()
 
     @property
@@ -66,7 +70,11 @@ class MaiaModel:
         return self.rating in available_ratings()
 
     def reply_distribution(self, board: chess.Board) -> dict[str, float]:
+        # a consulta inteira sob o lock (o lc0 já atende uma por vez): assim ``close`` espera a
+        # consulta em andamento e nenhuma consulta começa depois dele
         with self._lock:
+            if self._closed:
+                return {}
             if self._client is None:
                 from argus.chess.maia import MaiaClient, MaiaUnavailableError
 
@@ -75,16 +83,17 @@ class MaiaModel:
                 except MaiaUnavailableError:
                     self._client = False
             client = self._client
-        if client is False:
-            return {}
-        try:
-            return normalize(client.policy(board), board)  # type: ignore[attr-defined]
-        except Exception:
-            log.exception("Maia falhou")
-            return {}
+            if client is False:
+                return {}
+            try:
+                return normalize(client.policy(board), board)  # type: ignore[attr-defined]
+            except Exception:
+                log.exception("Maia falhou")
+                return {}
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             client, self._client = self._client, None
         if client not in (None, False):
             client.close()  # type: ignore[attr-defined]

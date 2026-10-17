@@ -149,6 +149,12 @@ class Hole:
 
 
 @dataclass
+class HoleReport:
+    holes: list[Hole]
+    stopped: bool = False  # interrompido por ``stop``: a lista (ou as sugestões) ficou parcial
+
+
+@dataclass
 class GenerationResult:
     opening: Opening
     line: AddResult
@@ -247,6 +253,9 @@ class Repertoire:
         self.id = rep_id
         self.nodes: dict[str, RepNode] = {}
         self.roots: list[str] = []  # posições de partida das linhas (normalmente a inicial)
+        # (posição, lance) -> posição resultante: função pura das duas (EPD + lance), então nunca
+        # precisa ser invalidada; evita refazer o tabuleiro a cada travessia do grafo
+        self._child_cache: dict[tuple[str, str], str] = {}
 
     def __len__(self) -> int:
         return len(self.nodes)
@@ -258,6 +267,7 @@ class Repertoire:
         other = Repertoire(self.name, self.color, self.id)
         other.nodes = {k: RepNode(n.fen, n.my_move, list(n.replies)) for k, n in self.nodes.items()}
         other.roots = list(self.roots)
+        other._child_cache = dict(self._child_cache)
         return other
 
     @property
@@ -298,17 +308,31 @@ class Repertoire:
             (k, n.my_move) for k, n in self.nodes.items() if n.my_move is not None and n.turn == self.color
         ]
 
+    def children(self, key: str) -> list[tuple[str, str]]:
+        """(lance, chave da posição resultante) para as arestas de ``key`` (sem refazer tabuleiros
+        para arestas já vistas)."""
+        return self._child_keys(key)
+
     def _child_keys(self, key: str) -> list[tuple[str, str]]:
         """(lance, chave da posição resultante) para as arestas de ``key``."""
         node = self.nodes.get(key)
         if node is None:
             return []
-        board = chess.Board(node.fen)
+        if node.turn == self.color:
+            ucis = [node.my_move] if node.my_move else []
+        else:
+            ucis = node.replies
         out: list[tuple[str, str]] = []
-        for uci in self.edges(board):
-            b = board.copy(stack=False)
-            b.push(chess.Move.from_uci(uci))
-            out.append((uci, key_of(b)))
+        board: chess.Board | None = None
+        for uci in ucis:
+            child = self._child_cache.get((key, uci))
+            if child is None:
+                if board is None:
+                    board = chess.Board(node.fen)
+                b = board.copy(stack=False)
+                b.push(chess.Move.from_uci(uci))
+                child = self._child_cache[(key, uci)] = key_of(b)
+            out.append((uci, child))
         return out
 
     def parents(self) -> dict[str, list[tuple[str, str]]]:
@@ -362,16 +386,18 @@ class Repertoire:
         return out
 
     # ----------------------------------------------------------------- edição
-    def _ensure(self, board: chess.Board) -> bool:
-        k = key_of(board)
+    # ``key`` (opcional) = ``key_of(board)`` já calculada: ``board.epd()`` é caro e uma importação
+    # grande passa milhares de vezes por aqui
+    def _ensure(self, board: chess.Board, key: str | None = None) -> bool:
+        k = key_of(board) if key is None else key
         if k in self.nodes:
             return False
         self.nodes[k] = RepNode(board.fen())
         return True
 
-    def _add_edge(self, board: chess.Board, uci: str, replace: bool) -> str:
+    def _add_edge(self, board: chess.Board, uci: str, replace: bool, key: str | None = None) -> str:
         """'novo' | 'existente' | 'substituido' | 'conflito'."""
-        node = self.nodes[key_of(board)]
+        node = self.nodes[key_of(board) if key is None else key]
         if board.turn == self.color:
             if node.my_move is None:
                 node.my_move = uci
@@ -390,12 +416,13 @@ class Repertoire:
     def _start(self, board: chess.Board) -> int:
         """Garante a posição de partida; vira raiz se ainda não estava no repertório (a posição
         inicial padrão fica sempre em primeiro, para a árvore começar por ela)."""
-        if not self._ensure(board):
+        k = key_of(board)
+        if not self._ensure(board, k):
             return 0
         if board.board_fen() == chess.STARTING_BOARD_FEN and board.turn == chess.WHITE:
-            self.roots.insert(0, key_of(board))
+            self.roots.insert(0, k)
         else:
-            self.roots.append(key_of(board))
+            self.roots.append(k)
         return 1
 
     def add_line(self, start_fen: str, moves_uci: Iterable[str], replace: bool = False) -> AddResult:
@@ -411,6 +438,7 @@ class Repertoire:
             return res
         res.new_positions += self._start(board)
         replaced = False
+        k = key_of(board)
         for uci in moves_uci:
             try:
                 mv = chess.Move.from_uci(uci)
@@ -420,16 +448,18 @@ class Repertoire:
             if mv not in board.legal_moves:
                 res.error = f"lance ilegal {uci} em {board.fen()}"
                 break
-            node = self.nodes[key_of(board)]
-            existing = node.my_move
-            status = self._add_edge(board, mv.uci(), replace)
+            existing = self.nodes[k].my_move
+            status = self._add_edge(board, mv.uci(), replace, k)
             if status == "conflito":
                 res.conflicts.append(Conflict(board.fen(), existing or "", mv.uci()))
                 break
             replaced |= status == "substituido"
             res.added_moves += status in ("novo", "substituido")
             board.push(mv)
-            res.new_positions += self._ensure(board)
+            child = key_of(board)
+            self._child_cache[(k, mv.uci())] = child
+            k = child
+            res.new_positions += self._ensure(board, k)
         res.end_fen = board.fen()
         if replaced:
             self._gc()
@@ -530,20 +560,19 @@ class Repertoire:
                 continue
             res.new_positions += self._start(start)
             set_now: set[str] = set()
-            stack: list[tuple[chess.pgn.GameNode, chess.Board]] = [(game, start)]
+            stack: list[tuple[chess.pgn.GameNode, chess.Board, str]] = [(game, start, key_of(start))]
             while stack:
-                gnode, board = stack.pop()
-                pending: list[tuple[chess.pgn.GameNode, chess.Board]] = []
+                gnode, board, k = stack.pop()
+                pending: list[tuple[chess.pgn.GameNode, chess.Board, str]] = []
+                mine = board.turn == self.color
                 for var in gnode.variations:
                     mv = var.move
                     if not mv or mv not in board.legal_moves:
                         continue
-                    k = key_of(board)
                     node = self.nodes[k]
-                    mine = board.turn == self.color
                     existing = node.my_move
                     own = mine and k in set_now  # lance definido NESTA importação: não substitui
-                    status = self._add_edge(board, mv.uci(), replace and not own)
+                    status = self._add_edge(board, mv.uci(), replace and not own, k)
                     if status == "conflito":
                         res.conflicts.append(Conflict(board.fen(), existing or "", mv.uci()))
                         continue
@@ -552,8 +581,9 @@ class Repertoire:
                     res.added_moves += status in ("novo", "substituido")
                     child = board.copy(stack=False)
                     child.push(mv)
-                    res.new_positions += self._ensure(child)
-                    pending.append((var, child))
+                    ck = self._child_cache[(k, mv.uci())] = key_of(child)
+                    res.new_positions += self._ensure(child, ck)
+                    pending.append((var, child, ck))
                 stack.extend(reversed(pending))
         self._gc()
         return res
@@ -745,6 +775,26 @@ class Repertoire:
         book: OpeningBook | None = None,
         stop: threading.Event | None = None,
     ) -> list[Hole]:
+        """Os buracos de ``hole_report`` (sem dizer se a busca foi interrompida)."""
+        return self.hole_report(
+            human_model, min_prob, max_depth, engine=engine, time_s=time_s, suggest_top=suggest_top,
+            include_line_ends=include_line_ends, limit=limit, book=book, stop=stop,
+        ).holes  # fmt: skip
+
+    def hole_report(
+        self,
+        human_model: HumanModel,
+        min_prob: float = 0.1,
+        max_depth: int = 24,
+        *,
+        engine: Engine | None = None,
+        time_s: float = 0.15,
+        suggest_top: int = 8,
+        include_line_ends: bool = True,
+        limit: int = 50,
+        book: OpeningBook | None = None,
+        stop: threading.Event | None = None,
+    ) -> HoleReport:
         """Respostas humanas comuns (≥ ``min_prob``) sem lance seu preparado, por importância.
 
         Importância = probabilidade acumulada de chegar à posição sem lance (soma de todos os
@@ -754,18 +804,27 @@ class Repertoire:
         aparece uma vez só (com o caminho mais provável). Só posições a menos de ``max_depth``
         meio-lances da raiz; ``include_line_ends=False`` ignora o fim das linhas (posições do
         adversário sem nenhuma resposta preparada). Com ``engine``, os ``suggest_top`` primeiros
-        ganham uma sugestão de lance."""
+        ganham uma sugestão de lance. ``stop`` interrompe (``HoleReport.stopped``: lista parcial).
+
+        Só as raízes que nenhuma outra posição alcança começam com alcance 100%: uma raiz que
+        também se alcança desde outra (ex.: linha que começou no meio de uma abertura e depois
+        foi ligada à posição inicial) recebe só o que chega pelos pais."""
         order = self._topo_order()
         pos = {k: i for i, k in enumerate(order)}
         depth = self.depths()
-        reach: dict[str, float] = {r: 1.0 for r in self.roots if r in self.nodes}
+        fed = {
+            c for k in order for _uci, c in self._child_keys(k) if c in pos and pos[c] > pos[k]
+        }  # alcançadas por uma aresta "para a frente" (ciclos de repetição não contam)
+        reach: dict[str, float] = {r: 1.0 for r in self.roots if r in pos and r not in fed}
         best: dict[str, tuple[float, tuple[str, ...], str]] = {
             r: (1.0, (), self.nodes[r].fen) for r in reach
         }  # caminho mais provável até a posição: (probabilidade, lances, fen da raiz)
         hole_reach: dict[str, float] = {}  # posição sem lance seu -> alcance somado
         hole_best: dict[str, tuple[float, Hole]] = {}  # -> (maior contribuição, buraco exibido)
+        stopped = False
         for k in order:
             if stop is not None and stop.is_set():
+                stopped = True
                 break
             r = reach.get(k, 0.0)
             d = depth.get(k)
@@ -822,13 +881,16 @@ class Repertoire:
         if engine is not None:
             out: list[Hole] = []
             for i, h in enumerate(holes):
-                if i < suggest_top and not (stop is not None and stop.is_set()):
-                    h = dataclasses.replace(
-                        h, suggestion=suggest_move(chess.Board(h.fen), engine, time_s, book)
-                    )
+                if i < suggest_top:
+                    if stop is not None and stop.is_set():
+                        stopped = True
+                    else:
+                        h = dataclasses.replace(
+                            h, suggestion=suggest_move(chess.Board(h.fen), engine, time_s, book)
+                        )
                 out.append(h)
             holes = out
-        return holes
+        return HoleReport(holes, stopped)
 
 
 def _safe_distribution(model: HumanModel | None, board: chess.Board) -> dict[str, float]:

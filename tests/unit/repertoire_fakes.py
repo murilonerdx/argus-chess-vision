@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import chess
 
 from argus.chess.analysis import AnalysisProfile
@@ -74,6 +76,27 @@ class FakeHuman:
 
     def close(self) -> None:
         self.closed = True
+
+
+class GateHuman(FakeHuman):
+    """``FakeHuman`` com portão: com ``gate`` fechado, cada consulta espera dentro do modelo até ser
+    liberada (como a Maia ocupando a thread de fundo), sem ``sleep``; ``entered`` avisa que uma
+    consulta começou."""
+
+    def __init__(self, table: dict[str, dict[str, float]] | None = None, name: str = "portão") -> None:
+        super().__init__(table, name)
+        self.gate = threading.Event()
+        self.gate.set()
+        self.entered = threading.Event()
+
+    def hold(self) -> None:
+        self.gate.clear()
+        self.entered.clear()
+
+    def reply_distribution(self, board: chess.Board) -> dict[str, float]:
+        self.entered.set()
+        assert self.gate.wait(10), "o teste não liberou o modelo"
+        return super().reply_distribution(board)
 
 
 class FirstLegalHuman:
