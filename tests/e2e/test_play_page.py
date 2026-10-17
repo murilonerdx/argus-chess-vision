@@ -1,4 +1,4 @@
-"""Jogar & Treinar: torneio entre personalidades, rating/conquistas e treino dos seus erros."""
+"""Jogar & Treinar: torneio entre personalidades, rating/conquistas e Táticas & Finais."""
 
 from __future__ import annotations
 
@@ -59,23 +59,30 @@ def test_tournament_between_personalities(qgui, play):
 
 def test_puzzle_from_your_mistake(qgui, play):
     _win, page = play
+    assert page.tabs.tabText(2) == "Táticas & Finais"
+    pz_tab = page.tactics
     b = chess.Board()
     for s in ("f3", "e5"):
         b.push_san(s)
     page.progress.add_puzzle(b.fen(), "e2e4", ["e2e4", "e2e3"], "g4", 900, "teste")
-    page._pz_queue = [p for p in page.progress.puzzles() if p.fen == b.fen()]
-    page.next_puzzle()
-    assert page._pz is not None and "Brancas" in page.pz_head.text() and "g4" in page.pz_detail.text()
+    pz_tab._pz_queue = [p for p in page.progress.puzzles() if p.fen == b.fen()]
+    pz_tab.next_puzzle()
+    assert pz_tab._pz is not None and "Brancas" in pz_tab.pz_head.text() and "g4" in pz_tab.pz_detail.text()
     # lance errado: volta à posição
-    assert page.pz_game.push(chess.Move.from_uci("d2d4"), by_agent=False)
-    page._pz_moved()
-    assert "não resolve" in page.pz_head.text()
-    assert _wait(qgui, lambda: not page.pz_game.board.move_stack, 3)
+    assert pz_tab.pz_game.push(chess.Move.from_uci("d2d4"), by_agent=False)
+    pz_tab._pz_moved()
+    assert "não resolve" in pz_tab.pz_head.text()
+    assert _wait(qgui, lambda: not pz_tab.pz_game.board.move_stack, 3)
     # lance aceito (alternativa a até 0,5 peão)
-    assert page.pz_game.push(chess.Move.from_uci("e2e3"), by_agent=False)
-    page._pz_moved()
-    assert page.pz_head.text().startswith("Correto!") and "O melhor do motor era e4" in page.pz_detail.text()
-    page.show_solution()
-    assert page.pz_board.arrows and "Solução: <b>e4</b>" in page.pz_detail.text()
+    assert pz_tab.pz_game.push(chess.Move.from_uci("e2e3"), by_agent=False)
+    pz_tab._pz_moved()
+    assert (
+        pz_tab.pz_head.text().startswith("Correto!") and "O melhor do motor era e4" in pz_tab.pz_detail.text()
+    )
+    pz_tab.show_solution()
+    assert pz_tab.pz_board.arrows and "Solução: <b>e4</b>" in pz_tab.pz_detail.text()
     page.refresh()
     assert page.ach_list.count() >= 10 and "Você" in page.you_lbl.text()
+    assert "Você (táticas)" in pz_tab.pz_rating.text()
+    # sub-aba de finais presente, com o catálogo
+    assert page.tactics_page.tabs.tabText(1) == "Finais" and page.endgames.eg_list.count() >= 7
