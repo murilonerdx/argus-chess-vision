@@ -132,6 +132,10 @@ class BoardObservation:
     timings_ms: tuple[tuple[str, float], ...] = ()
     backend: str = ""
     warnings: tuple[str, ...] = ()
+    # Estimativa da tela, SEMPRE calculada (mesmo com a orientação travada): quem está embaixo pelas
+    # peças e peões da imagem. Usada para perceber que o lado de baixo mudou.
+    screen_orientation: Orientation | None = None
+    screen_orientation_confidence: float = 0.0
 
     @property
     def reliable(self) -> bool:

@@ -32,6 +32,7 @@ from argus.chess.analysis import PROFILES, AnalysisProfile
 from argus.chess.coach import MoveReview, review_move
 from argus.chess.fen import START_PLACEMENT, FenMetadata, rotate_placement
 from argus.chess.game_tracker import GameTracker, SyncStatus, TrackerEvent
+from argus.chess.legal_reconciler import LegalReconciler
 from argus.chess.stockfish_client import AnalysisService, StockfishClient
 from argus.chess.strength import MovePolicy
 from argus.domain.types import (
@@ -56,6 +57,11 @@ log = logging.getLogger(__name__)
 
 def _other(orient: Orientation) -> Orientation:
     return Orientation.BLACK_BOTTOM if orient == Orientation.WHITE_BOTTOM else Orientation.WHITE_BOTTOM
+
+
+# estimativa da tela (peças/peões) confiante o bastante para inverter a orientação travada antes de
+# reancorar numa posição desconhecida (no meio-jogo ela passa de 0,9; finais ficam abaixo)
+SCREEN_FLIP_CONFIDENCE = 0.85
 
 
 class SessionMode(enum.StrEnum):
@@ -514,6 +520,12 @@ class SessionController:
                 orient = _other(obs.orientation)
             self._set_orientation(orient, "posição inicial")
             return
+        if self.my_color_is_bottom and obs.orientation_confidence > 0.5:
+            # enquanto não trava, a sua cor já acompanha a melhor estimativa de quem está embaixo
+            guess = chess.WHITE if obs.orientation == Orientation.WHITE_BOTTOM else chess.BLACK
+            if guess != self.my_color:
+                self.my_color = guess
+                self.events.on_orientation(obs.orientation, self.my_color)
         if obs.orientation_confidence < self.config.orientation_lock_confidence:
             self._orient_votes.clear()
             return
@@ -525,11 +537,12 @@ class SessionController:
             )
 
     def _set_orientation(self, orient: Orientation, reason: str, new_game: bool = True) -> None:
-        """Define a orientação; com ``my_color_is_bottom`` a cor do usuário acompanha (partida nova)."""
+        """Define a orientação; com ``my_color_is_bottom`` a cor do usuário é SEMPRE a de baixo (partida
+        nova, tabuleiro girado na tela ou orientação corrigida — ``new_game`` só muda a mensagem)."""
         self.orientation = orient
         self._orient_votes.clear()
         bottom = chess.WHITE if orient == Orientation.WHITE_BOTTOM else chess.BLACK
-        if self.my_color_is_bottom and new_game:
+        if self.my_color_is_bottom:
             self.my_color = bottom
         who = "Brancas" if bottom == chess.WHITE else "Pretas"
         mine = ""
@@ -561,8 +574,42 @@ class SessionController:
             return True
         return False
 
+    def _screen_disagrees(self, obs: BoardObservation) -> bool:
+        """A própria imagem diz, com confiança, que o outro lado está embaixo."""
+        return (
+            self.orientation is not None
+            and obs.reliable
+            and obs.screen_orientation is not None
+            and obs.screen_orientation != self.orientation
+            and obs.screen_orientation_confidence >= SCREEN_FLIP_CONFIDENCE
+        )
+
+    def _flip_by_legality(self, obs: BoardObservation) -> bool:
+        """A leitura não segue a partida, mas GIRADA 180° segue (mesma posição ou até 4 meios-lances
+        legais adiante): o lado de baixo mudou na tela. Inverte a orientação (a sua cor acompanha) e relê."""
+        board = self.tracker.board
+        if self.orientation is None or board is None or not obs.reliable:
+            return False
+        rotated = rotate_placement(obs.raw_piece_placement)
+        if rotated == obs.raw_piece_placement:
+            return False
+        if rotated != board.board_fen() and LegalReconciler.find_path(board, rotated, 4) is None:
+            return False
+        self.incidents["orientation_flip"] += 1
+        self._set_orientation(_other(self.orientation), "a leitura girada segue a partida", new_game=False)
+        return True
+
     def _try_reanchor(self, obs: BoardObservation, t_stable: float) -> bool:
-        """Depois de LOST: a mesma colocação confiável por 3 leituras → adota a tela (metadados deduzidos)."""
+        """Depois de LOST: a mesma colocação confiável por 3 leituras → adota a tela (metadados deduzidos).
+
+        Antes, confere quem está embaixo pela própria imagem: se a estimativa da tela discorda da
+        orientação travada com confiança, o certo é inverter — não adotar o tabuleiro de cabeça para baixo."""
+        if self._screen_disagrees(obs):
+            assert obs.screen_orientation is not None
+            self._lost_seen = ("", 0)
+            self.incidents["orientation_flip"] += 1
+            self._set_orientation(obs.screen_orientation, "peças e peões da tela", new_game=False)
+            return True
         placement, count = self._lost_seen
         count = count + 1 if placement == obs.raw_piece_placement else 1
         self._lost_seen = (obs.raw_piece_placement, count)
@@ -590,6 +637,12 @@ class SessionController:
         if self._check_flip(obs):
             return
         if self.tracker.status == SyncStatus.UNSYNCED:
+            if self._screen_disagrees(obs):
+                # começo no meio da partida com a orientação errada: inverte antes de pedir os metadados
+                self.incidents["orientation_flip"] += 1
+                assert obs.screen_orientation is not None
+                self._set_orientation(obs.screen_orientation, "peças e peões da tela", new_game=False)
+                return
             if obs.raw_piece_placement == START_PLACEMENT and obs.reliable and self.orientation is not None:
                 pos = self.tracker.reset_to_start()
                 self.events.on_message("info", "Posição inicial reconhecida: estado completo verificado")
@@ -621,6 +674,8 @@ class SessionController:
         self.stats["reconcile"].add((time.perf_counter() - t0) * 1000)
         self.events.on_tracker(ev)
         if ev.status == SyncStatus.LOST:
+            if self._flip_by_legality(obs):
+                return
             self.incidents["desync"] += 1
             self._arm_executor(False)
             self._pending = None

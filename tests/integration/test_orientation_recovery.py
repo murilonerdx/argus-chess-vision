@@ -133,11 +133,11 @@ def test_new_game_with_other_color_and_midgame_board_flip(session):
     with screen.lock:
         screen.board.push_san("e4")
     assert _wait(lambda: ctrl.tracker.board is not None and len(ctrl.tracker.board.move_stack) == 1)
-    # você gira o tabuleiro no site: mesma partida, mesma cor
+    # o tabuleiro gira no site: mesma partida, e a SUA cor é sempre a de baixo
     with screen.lock:
         screen.orientation = Orientation.BLACK_BOTTOM
     assert _wait(lambda: ctrl.orientation == Orientation.BLACK_BOTTOM)
-    assert ctrl.my_color == chess.WHITE and len(ctrl.tracker.board.move_stack) == 1
+    assert ctrl.my_color == chess.BLACK and len(ctrl.tracker.board.move_stack) == 1
     with screen.lock:
         screen.board.push_san("c5")
     assert _wait(lambda: ctrl.tracker.board is not None and len(ctrl.tracker.board.move_stack) == 2)
@@ -175,3 +175,40 @@ def test_reanchor_when_no_legal_path(session):
     pos = ctrl.tracker.position()
     assert pos is not None and " b " in pos.fen and not pos.metadata_verified
     assert any("Reancorado" in m for m in msgs.msgs)
+
+
+def test_flip_with_moves_in_between_is_found_by_legality(session):
+    """A tela girou E saíram lances enquanto isso: a leitura direta não segue a partida, a girada segue."""
+    screen, ctrl, msgs = session
+    _start(ctrl, screen, orientation=None, my_color=None, my_color_is_bottom=True)
+    assert _wait(lambda: ctrl.my_color == chess.WHITE and _tracked(ctrl) == START_PLACEMENT)
+    with screen.lock:
+        screen.board.push_san("e4")
+    assert _wait(lambda: ctrl.tracker.board is not None and len(ctrl.tracker.board.move_stack) == 1)
+    with screen.lock:
+        screen.orientation = Orientation.BLACK_BOTTOM
+        for san in ("c5", "Nf3"):
+            screen.board.push_san(san)
+        expected = screen.board.board_fen()
+    assert _wait(lambda: ctrl.orientation == Orientation.BLACK_BOTTOM and _tracked(ctrl) == expected), (
+        msgs.msgs[-4:]
+    )
+    assert ctrl.my_color == chess.BLACK
+    assert len(ctrl.tracker.board.move_stack) == 3 and not any("Reancorado" in m for m in msgs.msgs)
+    assert any("a leitura girada segue a partida" in m for m in msgs.msgs)
+
+
+def test_midgame_start_with_wrong_orientation_is_flipped_by_the_screen(session):
+    """Começou no meio da partida com a orientação errada (ex.: cor escolhida errada): a própria imagem
+    corrige quem está embaixo, e a sua cor acompanha."""
+    screen, ctrl, msgs = session
+    mid = chess.Board()
+    for san in ("d4", "Nf6", "c4", "e6", "Nc3", "Bb4", "e3", "O-O"):
+        mid.push_san(san)
+    with screen.lock:
+        screen.board = mid
+        screen.orientation = Orientation.BLACK_BOTTOM
+    _start(ctrl, screen, orientation=Orientation.WHITE_BOTTOM, my_color=chess.WHITE, my_color_is_bottom=True)
+    assert _wait(lambda: ctrl.orientation == Orientation.BLACK_BOTTOM), msgs.msgs[-4:]
+    assert ctrl.my_color == chess.BLACK
+    assert ctrl.incidents["orientation_flip"] >= 1

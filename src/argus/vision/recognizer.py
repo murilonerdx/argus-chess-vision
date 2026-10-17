@@ -190,8 +190,8 @@ class BoardRecognizer:
         orientation: Orientation | None,
     ) -> BoardObservation:
         image_labels = [PIECE_LABELS[i] for i in image_probs.argmax(axis=1)]
+        guess = guess_orientation(image_labels)  # sempre: o controlador confere a orientação travada
         if orientation is None:
-            guess = guess_orientation(image_labels)
             orient, orient_conf = guess.orientation, guess.confidence
         else:
             orient, orient_conf = orientation, 1.0
@@ -222,4 +222,6 @@ class BoardRecognizer:
             corners=corners,
             probs=probs,
             warnings=tuple(warnings),
+            screen_orientation=guess.orientation,
+            screen_orientation_confidence=guess.confidence,
         )
