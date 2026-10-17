@@ -101,7 +101,7 @@ Só no Laboratório: nada disso joga em telas de outros jogos/sites (ver
 * **Ao vivo**: narração em português ("Garfo de cavalo!", "Peão passado avançando!"), resumo no fim
   com precisão de cada lado, momento decisivo e melhor momento; peças animadas e sons (Windows).
 * **Jogar & Treinar**: torneio entre personalidades e Maia com classificação; seu **rating local**
-  com gráfico; **conquistas**; **treino dos seus erros** (cada erro seu no Monitor ou no Laboratório
+  com gráfico; **conquistas**; **Táticas & Finais** (cada erro seu no Monitor ou no Laboratório
   vira um exercício).
 * **Planejador**: **Adivinhe o lance** (3 pontos se for o melhor, 1 se estiver no top 3), **Desafio do
   plano** (o bot procura onde quebrar o seu plano) e "Humanos ~1500 jogam aqui" (Maia).
@@ -202,10 +202,28 @@ Um lance é marcado ★ armadilha quando a chance de erro é ≥ 25%, o ganho es
 Página **Análise** (logo após *Jogar & Treinar*): importe PGN (arquivo, texto colado ou partidas do histórico local), escolha o jogador (nome dos cabeçalhos ou cor) e o tempo por lance. O Stockfish roda em segundo plano (botão **Parar**) e cada lance recebe avaliação, perda, qualidade, fase e categoria de erro — *mate perdido*, *tática perdida*, *peça pendurada*, *erro de abertura*, *erro de final* ou *imprecisão posicional* (regras em `docs/decisions/0013-automatic-game-analysis.md`).
 
 - Resultado: precisão média e tendência, erros graves, tabelas por fase, categoria e abertura e os piores momentos; por partida, gráfico de avaliação, lances coloridos por qualidade e tabuleiro com a seta do melhor lance.
-- **Criar plano de treino**: recomendações com números (fase mais fraca, erro mais frequente, abertura a revisar) e exercícios dos seus erros de ≥ 1,5 peão em *Jogar & Treinar › Treino dos seus erros* (dificuldade estimada pela rede Maia, se instalada; senão pela perda — estimativa, não medição).
+- **Criar plano de treino**: recomendações com números (fase mais fraca, erro mais frequente, abertura a revisar) e exercícios dos seus erros de ≥ 1,5 peão em *Jogar & Treinar › Táticas & Finais* (dificuldade estimada pela rede Maia, se instalada; senão pela perda — estimativa, não medição).
 - **Exportar relatório**: Markdown ou HTML autocontido.
 - Em código: `argus.analysis.analyze_pgn_file(caminho, StockfishClient(), player_name="Fulano")` e `training_plan(relatorio, ProgressStore())`.
 - Medido nesta máquina: 0,104 s por posição com 0,1 s/lance (5 partidas, 318 posições, 33 s); a mesma análise pelo cache levou 0,41 s.
+
+### Táticas & Finais (Jogar & Treinar)
+
+* **Exercícios de vários lances**: você joga, o adversário responde sozinho (~0,4 s) e o próximo lance
+  só entra na solução se também for único. Dica (destaca a peça), filtro por tema (garfo, cravada,
+  mate em N, sacrifício, final de torre…) e por origem (seus erros, Análise, fábrica).
+* **Rating de táticas (Glicko-2)**: "Você (táticas)" sobe ou desce na 1ª tentativa de cada exercício
+  e cada exercício tem rating próprio; os próximos ficam perto do seu nível (±150) e os errados voltam
+  após 1, 3 e 7 dias.
+* **Fábrica de exercícios**: bots do Laboratório (força 35–60) jogam entre si num Stockfish próprio e
+  as táticas viram exercícios; também varre as suas partidas salvas. Cada candidato é conferido com
+  uma análise de 1 s antes de entrar (a análise curta oscila e gerava exercícios sem lance único).
+* **Dificuldade estimada** pela rede Maia 1500 quando instalada, senão por uma heurística calibrada
+  contra ela — nenhuma das duas validada contra pessoas; o rating de cada exercício se ajusta com as
+  tentativas.
+* **Finais**: catálogo (dama × rei, torre × rei, peão × rei ganho e empatado, Lucena, Philidor,
+  bispo + cavalo × rei) ou posições aleatórias por material, contra o Stockfish em força máxima.
+  Decisão e medições: `docs/decisions/0015-tactics-endgames-puzzle-factory.md`.
 
 ### Repertório de aberturas (repetição espaçada)
 
@@ -216,7 +234,7 @@ vez do adversário ficam as respostas que você preparou.
 * **Montar**: jogue no tabuleiro e clique em *Adicionar linha do tabuleiro*, use *Importar PGN…*
   (com variações), *Gerar a partir de abertura…* (livro + modelo humano para as respostas prováveis +
   Stockfish para os seus lances) ou **Adicionar ao repertório** no Planejador.
-* **Treinar (N vencidos)**: o ARGUS escolhe a linha vencida, sorteia as respostas do adversário entre
+* **Treinar (R revisões + N novos)**: o ARGUS escolhe a linha vencida, sorteia as respostas do adversário entre
   as que você preparou (pesos de um modelo humano) e você joga o seu lance. Acerto de primeira vale
   5, depois de dica 3 e erro 1, no algoritmo SM-2.
 * **Buracos**: respostas humanas comuns (≥ 10%) sem lance seu, ordenadas pela chance de cair nelas,

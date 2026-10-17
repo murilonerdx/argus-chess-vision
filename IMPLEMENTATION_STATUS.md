@@ -1,6 +1,6 @@
 # Estado da implementação
 
-Atualizado em 2026-10-15. Legenda: ✅ implementado e verificado aqui · 🟡 implementado, **não
+Atualizado em 2026-10-17. Legenda: ✅ implementado e verificado aqui · 🟡 implementado, **não
 validado** nesta infraestrutura (Linux, sem GPU, sem desktop Windows) · ⬜ não iniciado.
 "Verificado" significa teste automatizado ou execução registrada — nunca suposição.
 
@@ -94,6 +94,13 @@ simulado com **Xvfb** para os E2E de captura de tela. Hugging Face bloqueado pel
 | Espelho (bot que joga como o jogador observado) no Laboratório e nos torneios; modo "bots só com o que observaram" | `chess/observation.py` (`MirrorPolicy`, `ObservedBook`, `ObservedModel`), `sandbox/bots.py`, `sandbox/tournament.py` | ✅ | `tests/unit/test_observation_core.py`, `tests/e2e/test_learning_gui.py`, `tests/integration/test_observation_stockfish.py` (torneio com espelho) | — |
 | Página Aprendizado (perfis, gostos, repertório observado, importar PGN, jogar contra o espelho) | `ui/pages/learning_page.py`, `ui/main_window.py` | ✅ (offscreen) | `tests/e2e/test_learning_gui.py` (estudo real com Stockfish em segundo plano) | — |
 | Mistura de lances (muito bons + aprendidos + razoáveis) com experiência própria do laboratório | `chess/move_mix.py`, `sandbox/bots.py`, `ui/pages/sandbox_page.py` | ✅ | `tests/unit/test_move_mix.py` (fontes, redistribuição, frequências 50/30/20 ± 3%, razoável que vence vira aprendido); `tests/e2e/test_move_mix_lab.py`; `scripts/move_mix_eval.py` (`docs/benchmarks/move_mix/`) | a força passa a vir dos pesos, não do controle de força |
+| Táticas de vários lances (unicidade, solução, temas, conferência funda dos candidatos) | `chess/tactics.py` | ✅ | `tests/unit/test_tactics_core.py` (motor falso: unicidade, mate × grande vantagem, posição já decidida, conferência que descarta/corta); `tests/integration/test_tactics_stockfish.py` (garfo Cf6+…Cxd7, mate em 2 de Légal) | medir a taxa de acerto real para validar a dificuldade estimada |
+| Fábrica de exercícios | `chess/puzzle_factory.py` | ✅ | testes com Stockfish (slow); antes × depois da conferência nas mesmas partidas: ADR 0015 | — |
+| Rating de táticas (Glicko-2) e seleção adaptativa | `chess/puzzle_rating.py`, `storage/progress.py` (bloco "táticas") | ✅ | `tests/unit/test_tactics_rating.py` (exemplo de Glickman; revisões 1/3/7 dias) | gráfico do histórico |
+| Finais (catálogo, gerador, avaliador) | `chess/endgames.py` | ✅ | `tests/unit/test_tactics_endgames.py` (900 posições aleatórias legais) | tabelas Syzygy para B+C×R |
+| Aba Táticas & Finais | `ui/pages/tactics_tab.py`, `ui/pages/play_page.py` | ✅ (offscreen) | `tests/e2e/test_tactics_gui.py`, `tests/e2e/test_play_page.py` | — |
+| Repertório — revisão adversarial (13 achados: lc0 órfão, Parar treino, SM-2 por dia, rodízio, buracos, desempenho, textos) | `ui/pages/repertoire_page.py`, `chess/repertoire*.py`, `chess/srs.py`, `storage/repertoire_store.py` | ✅ | testes de regressão em `tests/unit/test_repertoire_*.py` e `tests/e2e/test_repertoire_gui.py`; scripts de reprodução reexecutados no branch principal | — |
+| Mistura de lances — experiência por estrutura de peões (completa, c–f, d–e) | `storage/learning.py`, `chess/move_mix.py` | ✅ | `tests/unit/test_move_mix.py`; 80 partidas: "aprendido" 2,6% → 8,0% dos lances (ADR 0018) | — |
 | QML / visual "produto final", animações | — | ⬜ | Widgets + QSS (ADR 0001) | iterar design |
 | Lichess Bot API | — | ⬜ | fora do MVP | — |
 | Notebooks Colab | — | ⬜ | não justificado (`docs/training.md`) | — |
