@@ -17,7 +17,7 @@ tipos de lance e (2) um ciclo em que o bot experimenta e passa a repetir o que f
 2. **aprendido** = lances que o ARGUS aprendeu, de duas fontes: vistos em partidas observadas (você e
    os adversários, `ObservationStore`, peso = vezes visto) e da experiência do próprio laboratório
    (`LearningStore`: lances com placar ≥ 50% para quem os jogou, peso = partidas × placar). Só
-   entram se estiverem entre as linhas do motor com perda ≤ 200 cp — aprender não é repetir um erro
+   entram se estiverem entre as linhas do motor com perda ≤ 150 cp (o mesmo teto dos razoáveis) — aprender não é repetir um erro
    grave;
 3. sorteia a FONTE com os pesos do usuário (padrão 50/30/20); uma fonte sem lance na posição cede o
    peso às outras, proporcionalmente;
@@ -46,7 +46,7 @@ Stockfish 16, 1 thread):
 | 20/20/60 | Força 75 | 16 | 15,6% |
 
 Perda média dos lances jogados por fonte (50/30/20, 64 partidas acima): muito bom ≈ 2,5 cp, aprendido
-≈ 28–36 cp, razoável ≈ 75 cp. Lances "aprendidos" efetivamente jogados em partidas bot × bot com a
+≈ 18–36 cp (só 1–4 lances aprendidos por série: amostra pequena), razoável ≈ 75 cp. Lances "aprendidos" efetivamente jogados em partidas bot × bot com a
 experiência começando vazia: 0–2 por bloco de 4 partidas (as posições só se repetem na abertura).
 Leitura: 50/30/20 fica entre Força 85 e 95; 20/20/60 perto de Força 65 — mais "razoáveis" = bot mais
 fraco, então os pesos fazem o papel do controle de força.
@@ -61,12 +61,13 @@ experiência começando vazia), lances "aprendidos" jogados por bloco de 20 part
 | + estrutura completa, centro c–f e centro d–e (atual) | 16, 31, 30, 48 | **8,0%** | 75,0% |
 
 Só com a posição exata (ou a estrutura completa) o peso de 30% quase nunca encontrava lance aprendido
-e passava para as outras fontes: fora da amostra (treino com as partidas 1–60, teste nas 61–80), só
+e passava para as outras fontes (dados: `*-niveis.json`, `*-estrutura-completa.json` e as séries sem
+estrutura em `docs/benchmarks/move_mix/`). Numa análise exploratória (script ad hoc não arquivado; treino com as partidas 1–60, teste nas 61–80), só
 4,8% das posições tinham um lance vencedor conhecido pela estrutura completa, contra 13,6% pelo
 centro c–f e 40,6% pelo centro d–e. Com os três níveis (peso 0,5 / 0,3 / 0,15 da posição exata, o
 mais específico vence) o "aprendido" cresce com a experiência e a força não caiu (75,0% contra
 Força 85, dentro do ruído de 16 partidas). Os lances aprendidos por estrutura grossa perdem mais em
-média (≈ 47–52 cp contra ≈ 28–36 cp dos da posição exata), ainda menos que os "razoáveis" (≈ 74 cp).
+média (≈ 47–52 cp contra ≈ 18–36 cp dos da posição exata), ainda menos que os "razoáveis" (≈ 74 cp).
 O resumo de cada partida mostra a mistura efetiva.
 
 **Consequências e limites.**
@@ -78,3 +79,11 @@ O resumo de cada partida mostra a mistura efetiva.
   "aprendido" pela posição exata, porque pessoas repetem as próprias aberturas.
 * Um lance aprendido fora das ≥ 12 linhas do motor não é jogado (não há avaliação para garantir que
   não é um erro grave).
+
+## Revisão adversarial (2026-10-17)
+
+* O teto dos "aprendidos" passou de 200 para 150 cp: o texto prometia que o pior lance da mistura é um
+  "razoável" (−1,5), e um aprendido podia perder até 2,0 (inclusive repetindo um erro de um adversário
+  observado). As medições acima são de antes dessa mudança (teto 200).
+* Partidas do Laboratório perdidas no tempo passaram a entrar na experiência (o resultado não aparece
+  no tabuleiro).

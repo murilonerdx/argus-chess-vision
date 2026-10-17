@@ -454,21 +454,25 @@ class SandboxPage(QWidget):
         _fill_personalities(self.agent_pers, str(self.agent_pers.currentData()))
         _fill_personalities(self.opp_pers, str(self.opp_pers.currentData()))
 
-    def use_mirror_opponent(self, key: str) -> bool:
-        """Página Aprendizado: o espelho vira o adversário (bot Stockfish com nível personalizado)."""
+    def play_against_mirror(self, key: str) -> bool:
+        """Página Aprendizado: o espelho joga no lugar do agente e VOCÊ joga o outro lado."""
         if self.agent_running:
             self.agent_msg.setText("Pare a partida do agente para trocar o adversário.")
             return False
         self.refresh_mirrors()
-        idx = self.opp_pers.findData(key)
+        idx = self.agent_pers.findData(key)
         if idx < 0:
             return False
-        self.opp_kind.setCurrentIndex(0)
-        if str(self.opp_level.currentData()) in ("super", SKILL_KEY) or str(
-            self.opp_level.currentData()
-        ).startswith("maia"):
-            self.opp_level.setCurrentIndex(max(0, self.opp_level.findData(CUSTOM_KEY)))
-        self.opp_pers.setCurrentIndex(idx)
+        akey = str(self.agent_level.currentData())
+        if akey in (MANUAL_KEY, SKILL_KEY) or akey.startswith("maia"):
+            # manual/Skill não têm política e a Maia ignora o estilo; a força vem do perfil
+            self.agent_level.setCurrentIndex(max(0, self.agent_level.findData(CUSTOM_KEY)))
+        self.agent_pers.setCurrentIndex(idx)
+        self.opp_kind.setCurrentIndex(1)  # Humano (você)
+        you = "Pretas" if self.color.currentIndex() == 0 else "Brancas"
+        self.agent_msg.setText(
+            f"{self.agent_pers.currentText()} no lugar do agente: clique em Ativar agente e jogue de {you}."
+        )
         return True
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -502,6 +506,7 @@ class SandboxPage(QWidget):
                         acpl,
                         # com a mistura, a experiência é a fonte dos lances "aprendidos"
                         learn=self.learn.isChecked() or self.mix_on.isChecked(),
+                        result=result,  # derrota no tempo não aparece no tabuleiro
                     )
                 except Exception:
                     log.exception("Falha ao registrar partida do laboratório")
@@ -547,6 +552,9 @@ class SandboxPage(QWidget):
             got = self.progress.record_human_game(
                 board, human, name, initial_bot_rating(self._agent_value()), reviews, worst
             )
+            from argus.storage.observation_store import ObservationStore
+
+            ObservationStore()  # antes de gravar os lances do Rival: a migração única não os copia de novo
             self.progress.record_human_moves(board, human, reviews)
             self._observe_you(board, human, reviews, name)
             n = self.progress.add_puzzles_from_game(board, reviews, analyses, human, "laboratório")

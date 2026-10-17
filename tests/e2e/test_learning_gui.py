@@ -68,7 +68,9 @@ def test_learning_page_shows_profile_and_sends_mirror_to_lab(qgui) -> None:
         assert page.play_btn.isEnabled()
         page.play_btn.click()
         assert win.nav.currentRow() == [k for k, _, _ in PAGES].index("sandbox")
-        assert win.sandbox.opp_pers.currentData() == mirror_key(player)
+        assert win.sandbox.agent_pers.currentData() == mirror_key(player)
+        assert win.sandbox.opp_kind.currentIndex() == 1  # você joga o outro lado
+        assert "Ativar agente" in win.sandbox.agent_msg.text()
         from argus.sandbox.bots import bot_name, make_policy
 
         pol = make_policy("custom", 50, mirror_key(player), seed=1)

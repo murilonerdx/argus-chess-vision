@@ -251,3 +251,44 @@ def test_old_observation_database_gets_the_opponent_column(tmp_path) -> None:
     assert store.opponents_of(YOU) == ["Fulano"] and store.opponents_of("Fulano") == [YOU]
     assert [u for u, _c, _l in store.moves_against(YOU, _after_e4())] == ["e7e5"]
     ObservationStore(path)  # reabrir não refaz nada
+
+
+def test_rival_moves_migrate_once_and_deleting_you_is_final(tmp_path) -> None:
+    from argus.storage.progress import ProgressStore
+
+    db = tmp_path / "a.sqlite3"
+    progress = ProgressStore(db)
+    ObservationStore(db)  # instalação nova: a página Aprendizado abre o store logo no início
+    board = _game()
+    progress.record_human_moves(board, chess.WHITE, {})  # 1ª partida: o Rival grava…
+    store = ObservationStore(db)
+    store.add_game(board, chess.WHITE, YOU, "Monitor")  # …e a observação grava a mesma partida
+    assert store.moves(YOU, chess.Board()) == [("d2d4", 1, 0.0)]  # contada UMA vez
+    store.delete_player(YOU)
+    assert YOU not in {p.player for p in ObservationStore(db).players()}  # não volta pela migração
+
+
+def test_old_rival_history_is_migrated_once(tmp_path) -> None:
+    from argus.storage.progress import ProgressStore
+
+    db = tmp_path / "b.sqlite3"
+    ProgressStore(db).record_human_moves(_game(), chess.WHITE, {})  # histórico de antes da observação
+    assert ObservationStore(db).moves(YOU, chess.Board()) == [("d2d4", 1, 0.0)]
+    assert ObservationStore(db).moves(YOU, chess.Board()) == [("d2d4", 1, 0.0)]  # reabrir não duplica
+
+
+def test_refit_after_delete_does_not_resurrect_the_profile(tmp_path) -> None:
+    from argus.storage.observation_store import refit
+    from tests.unit.test_observation_core import _synthetic
+
+    store = ObservationStore(tmp_path / "c.sqlite3")
+    gid = store.add_game(_game(), chess.WHITE, "Fulano", "teste")
+    assert gid is not None
+    store.save_decisions(gid, _synthetic(200, 50, {}, seed=1))
+    decisions = store.decisions("Fulano")
+    store.delete_player("Fulano")  # apagado enquanto um ajuste rodava em segundo plano
+    from argus.chess.observation import fit_profile
+
+    prof = fit_profile(decisions, "Fulano", 1)
+    assert prof is not None and store.save_profile(prof) is False
+    assert store.profile("Fulano") is None and refit(store, "Fulano") is None

@@ -22,6 +22,7 @@ class StudyService(QObject):
     finished = Signal(object)  # list[ObservedProfile] reajustados
     failed = Signal(str)
     busyChanged = Signal(bool)
+    imported = Signal(int, int, str)  # novas, ignoradas, jogador (importação de PGN em segundo plano)
 
     def __init__(self, settings: Settings, store: ObservationStore | None = None) -> None:
         super().__init__()
@@ -63,6 +64,27 @@ class StudyService(QObject):
             self.finished.emit([prof] if prof is not None else [])
         except Exception as exc:
             log.exception("Falha ao reajustar o perfil")
+            self.failed.emit(str(exc))
+        finally:
+            self.busyChanged.emit(False)
+
+    def import_pgn(self, text: str, player: str) -> bool:
+        """Importa um PGN (pode ter milhares de partidas) fora da thread da interface."""
+        if self.running:
+            return False
+        self._thread = threading.Thread(
+            target=self._run_import, args=(text, player), name="argus-importar", daemon=True
+        )
+        self._thread.start()
+        self.busyChanged.emit(True)
+        return True
+
+    def _run_import(self, text: str, player: str) -> None:
+        try:
+            added, skipped = (self.store or ObservationStore()).import_pgn(text, player)
+            self.imported.emit(added, skipped, player)
+        except Exception as exc:
+            log.exception("Falha ao importar o PGN")
             self.failed.emit(str(exc))
         finally:
             self.busyChanged.emit(False)

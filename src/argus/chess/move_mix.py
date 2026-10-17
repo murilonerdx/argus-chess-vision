@@ -9,7 +9,7 @@ lance dentro dela:
   partidas do próprio laboratório (``storage.learning``: experiência) — na mesma posição ou, com peso
   menor, na mesma ESTRUTURA DE PEÕES (mesma peça, mesmas casas; estrutura completa 0,5, centro c–f
   0,3, centro d–e 0,15 — ``LearningStore.structure_moves``). Só entram se o motor os tiver
-  entre as linhas da posição e a perda for ≤ ``LEARNED_MAX_LOSS`` (200 cp): aprender não é repetir
+  entre as linhas da posição e a perda for ≤ ``LEARNED_MAX_LOSS`` (150 cp, o mesmo teto dos razoáveis): aprender não é repetir
   um erro grave.
 * **Razoável** — linhas do motor entre 25 e ``REASONABLE_MAX_LOSS`` (150 cp): lances jogáveis que
   não são os melhores. É assim que o bot experimenta lances novos; o resultado de cada partida vai
@@ -46,7 +46,7 @@ from argus.domain.types import EngineAnalysis
 
 VERY_GOOD_MAX_LOSS = 25
 REASONABLE_MAX_LOSS = 150
-LEARNED_MAX_LOSS = 200
+LEARNED_MAX_LOSS = 150  # = razoável: aprender não é repetir um erro grave (nem de um adversário observado)
 MIN_MULTIPV = 12  # linhas pedidas ao motor: precisa de opções razoáveis e de avaliar os aprendidos
 VERY_GOOD_TEMP = 12.0  # cp: entre os muito bons, a melhor linha pesa mais
 REASONABLE_TEMP = 70.0  # cp: entre os razoáveis, perdas menores pesam mais, mas todos aparecem

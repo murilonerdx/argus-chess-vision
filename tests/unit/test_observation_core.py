@@ -267,3 +267,12 @@ def test_cross_validation_does_not_invent_a_style() -> None:
     assert styled.style_prior > 0
     assert styled.tag_bonus[Tag.CHECK.value] == pytest.approx(80, abs=20)
     assert styled.tag_bonus[Tag.QUIET.value] == pytest.approx(-50, abs=20)
+
+
+def test_few_decisions_never_show_invented_tastes() -> None:
+    prof = fit_profile(_synthetic(80, 40, {Tag.CHECK: 80.0}, seed=8), "poucos", 2)
+    assert prof is not None and prof.style_prior == 0
+    assert all(v == 0 for v in prof.tag_bonus.values()) and prof.shown_bonus() == []
+    from argus.ui.pages.learning_page import profile_lines
+
+    assert "poucos lances para avaliar o estilo" in profile_lines(prof)["fit"]

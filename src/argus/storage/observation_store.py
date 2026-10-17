@@ -35,7 +35,10 @@ CREATE TABLE IF NOT EXISTS obs_games (
 CREATE TABLE IF NOT EXISTS obs_decisions (
     game_id INTEGER NOT NULL, ply INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (game_id, ply));
 CREATE TABLE IF NOT EXISTS obs_profiles (player TEXT PRIMARY KEY, updated REAL NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS obs_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS obs_moves_pos ON obs_moves (position_key);
 """
+_MIGRATED = "human_moves_migrated"
 
 MIN_PLIES = 6  # partidas mais curtas não ensinam nada
 
@@ -99,18 +102,22 @@ class ObservationStore:
 
     @staticmethod
     def _migrate_human_moves(con: sqlite3.Connection) -> None:
+        """Uma vez só (marca em ``obs_meta``): os lances antigos do Rival viram lances de "Você".
+
+        Depois disso cada partida entra por ``add_game``; repetir a cópia contaria a mesma partida duas
+        vezes e desfaria ``delete_player("Você")``."""
+        if con.execute("SELECT 1 FROM obs_meta WHERE key = ?", (_MIGRATED,)).fetchone():
+            return
         has_old = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='human_moves'"
         ).fetchone()
-        if not has_old:
-            return
-        if con.execute("SELECT 1 FROM obs_moves WHERE player = ? LIMIT 1", (YOU,)).fetchone():
-            return
-        con.execute(
-            "INSERT OR IGNORE INTO obs_moves (player, position_key, move_uci, count, total_loss) "
-            "SELECT ?, position_key, move_uci, count, total_loss FROM human_moves",
-            (YOU,),
-        )
+        if has_old and not con.execute("SELECT 1 FROM obs_moves WHERE player = ? LIMIT 1", (YOU,)).fetchone():
+            con.execute(
+                "INSERT OR IGNORE INTO obs_moves (player, position_key, move_uci, count, total_loss) "
+                "SELECT ?, position_key, move_uci, count, total_loss FROM human_moves",
+                (YOU,),
+            )
+        con.execute("INSERT OR REPLACE INTO obs_meta (key, value) VALUES (?, '1')", (_MIGRATED,))
 
     @staticmethod
     def _migrate_opponent(con: sqlite3.Connection) -> None:
@@ -210,12 +217,16 @@ class ObservationStore:
             )
             con.execute("UPDATE obs_games SET studied = 1 WHERE id = ?", (game_id,))
 
-    def save_profile(self, profile: ObservedProfile) -> None:
+    def save_profile(self, profile: ObservedProfile) -> bool:
+        """Guarda o perfil se o jogador ainda tem partidas estudadas (um ajuste em segundo plano não
+        ressuscita um jogador apagado no meio dele). Devolve se gravou."""
         with self._lock, self._connect() as con:
-            con.execute(
-                "INSERT OR REPLACE INTO obs_profiles (player, updated, data) VALUES (?,?,?)",
-                (profile.player, time.time(), profile.to_json()),
+            cur = con.execute(
+                "INSERT OR REPLACE INTO obs_profiles (player, updated, data) SELECT ?,?,? "
+                "WHERE EXISTS (SELECT 1 FROM obs_games WHERE player = ? AND studied = 1)",
+                (profile.player, time.time(), profile.to_json(), profile.player),
             )
+            return cur.rowcount > 0
 
     def delete_player(self, player: str) -> None:
         with self._lock, self._connect() as con:
@@ -224,6 +235,8 @@ class ObservationStore:
             con.execute("DELETE FROM obs_games WHERE player = ?", (player,))
             con.execute("DELETE FROM obs_moves WHERE player = ?", (player,))
             con.execute("DELETE FROM obs_profiles WHERE player = ?", (player,))
+            if player == YOU:  # os lances antigos do Rival não voltam por migração
+                con.execute("INSERT OR REPLACE INTO obs_meta (key, value) VALUES (?, '1')", (_MIGRATED,))
 
     # ------------------------------------------------------------------ leitura
     def players(self) -> list[PlayerSummary]:
@@ -391,8 +404,8 @@ def refit(store: ObservationStore, player: str) -> ObservedProfile | None:
     from argus.chess.observation import fit_profile
 
     prof = fit_profile(store.decisions(player), player, store.studied_games(player))
-    if prof is not None:
-        store.save_profile(prof)
+    if prof is None or not store.save_profile(prof):
+        return None
     return prof
 
 

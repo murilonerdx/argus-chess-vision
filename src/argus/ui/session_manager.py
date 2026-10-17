@@ -224,9 +224,11 @@ class SessionManager(QObject):
         if ctrl.mode != SessionMode.OBSERVE or ctrl.my_color is None or board is None or not board.move_stack:
             return
         try:
+            from argus.storage.observation_store import ObservationStore
             from argus.storage.progress import ProgressStore
 
             progress = ProgressStore()
+            ObservationStore()  # antes de gravar os lances do Rival: a migração única não os copia de novo
             reviews = dict(ctrl.reviews)
             n = progress.add_puzzles_from_game(
                 board, reviews, dict(ctrl.analysis_history), ctrl.my_color, "Monitor"

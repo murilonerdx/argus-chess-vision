@@ -255,10 +255,11 @@ vez do adversário ficam as respostas que você preparou.
   ajusta um **perfil**: força estimada (na escala dos bots), erros por fase, **gostos** (tipos de lance
   que a pessoa prefere ou evita: xeques, trocas, roque, sacrifícios…) e o **repertório** observado. O
   ajuste usa o MESMO modelo de escolha dos bots, então o perfil vira um bot; o estilo só aparece
-  quando a validação cruzada mostra que ele prevê lances que o perfil não viu.
+  a partir de ~120 lances estudados e quando a validação cruzada mostra que ele prevê lances que o
+  perfil não viu.
 * **Espelho**: no Laboratório (e nos torneios), "Espelho: <jogador>" joga como aquela pessoa — repete
   as aberturas dela e escolhe entre as linhas do motor com a força e os gostos aprendidos. "Jogar
-  contra o espelho" na página Aprendizado monta a partida.
+  contra o espelho" na página Aprendizado põe o espelho no lugar do agente e você joga o outro lado.
 * **Bots usam só o que observaram**: o livro de aberturas dos bots vira o das partidas observadas e o
   Armadilheiro prevê os SEUS lances observados em vez da rede Maia. No Planejador, "<jogador> (só o
   observado)" responde nas armadilhas; no Repertório, o treino pode sortear as respostas dos seus

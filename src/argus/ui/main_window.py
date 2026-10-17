@@ -233,8 +233,8 @@ class MainWindow(QMainWindow):
             self.goto("repertoire")
 
     def _play_mirror(self, key: str) -> None:
-        """Página Aprendizado → Laboratório com o espelho como adversário."""
-        if self.sandbox.use_mirror_opponent(key):
+        """Página Aprendizado → Laboratório: o espelho joga no lugar do agente, você do outro lado."""
+        if self.sandbox.play_against_mirror(key):
             self.goto("sandbox")
 
     def goto(self, key: str) -> None:

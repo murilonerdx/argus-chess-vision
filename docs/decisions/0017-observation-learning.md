@@ -31,7 +31,8 @@ ADVERSÁRIO e transformar o que se vê em um jogador.
    acima do teto de perda) recebe probabilidade mínima 1e-4.
 4. **Quanto estilo os dados sustentam.** O desvio do prior dos descontos é escolhido por validação
    cruzada em 3 blocos contíguos (≈ partidas inteiras) entre {0, 10, 25, 50, 100} cp, a partir de
-   120 decisões (antes disso, 20 cp). σ = 0 significa "sem estilo": se os gostos não melhoram a
+   120 decisões; abaixo disso, sem estilo (na revisão, com menos lances o estilo não ganhava de "só a
+   força" fora da amostra). σ = 0 significa "sem estilo": se os gostos não melhoram a
    previsão fora da amostra, o perfil não inventa nenhum. A interface só mostra gostos com
    |desconto| ≥ 10 cp e apoio ≥ 10 decisões em que aquele tipo de lance fazia diferença (no
    controle sem estilo, o Equilibrado 20, sobraram descontos de até 9 cp).
@@ -58,7 +59,7 @@ avaliado nas outras 25%. Ver a tabela no README da pasta; resumo abaixo.
 | Muralha | 0,03 s | 40 | 34 | 10 | captura −11 × roque 25, tranquilo 10 (o traço principal é o risco V/E/D, que o perfil não tem) |
 | Equilibrado (controle sem estilo) | 0,03 s | 20 | **18** | 10 | nenhum ≥ 10 cp × nenhum |
 | Posicional | 0,03 s | 65 | 44 | 25 | desenvolvimento +39, peão passado +28, avanço de peão +23, xeque −30, cravada −12 × desenvolvimento 25, peão passado 25, avanço 10, roque 30, tranquilo 20 |
-| Equilibrado | 0,03 s | 65 | 44 | 10 | — |
+| Equilibrado (sem estilo) | 0,03 s | 65 | 44 | 10 | tranquilo −16 (espúrio) × nenhum |
 | Equilibrado | **0,2 s** | 65 | **64** | 0 | — |
 | Posicional | **0,2 s** | 65 | **62** | 25 | desenvolvimento +34, avanço de peão +17, troca +11, garfo −30 × (acima) — com 12 partidas o estilo ficou um pouco PIOR que só a força fora da amostra (−2,280 × −2,274 nat/lance) |
 
@@ -88,3 +89,16 @@ Estudo a 0,05 s, MultiPV 20 (24 partidas por alvo; 12 nos dois últimos). Leitur
 * Força e gostos estão na escala dos bots do ARGUS (Força 50 ≈ Maia 1500 nas nossas partidas), não
   em Elo oficial.
 * Com poucas partidas o perfil é sobretudo força; o estilo aparece com algumas centenas de lances.
+
+## Revisão adversarial (2026-10-17)
+
+Achados confirmados e corrigidos: a migração dos lances antigos do Rival virou única (marca em
+`obs_meta`) — antes, apagar "Você" não apagava (a próxima abertura recopiava) e a 1ª partida numa
+instalação nova contava duas vezes; um ajuste em segundo plano não ressuscita mais um jogador apagado;
+índice em `obs_moves(position_key)` (o repertório na página fazia milhares de varreduras); importar
+PGN roda fora da thread da interface; com menos de 120 lances não há estilo (eram gostos inventados);
+"Jogar contra o espelho" põe o espelho no lugar do agente e você do outro lado (antes montava bot ×
+espelho). Gostos de 10–16 cp ainda podem ser ruído: o controle sem estilo de força 65 a 0,03 s saiu
+com "tranquilo −16". Rejeitados pelos verificadores: força 100 com MultiPV fora de ordem, MultiPV 20
+abaixo do dos bots muito fracos (já nos limites), espelho com `natural`/relógio, e o modelo "só o
+observado" nas armadilhas do Planejador (o Planejador é análise manual, como o resto dele).

@@ -528,7 +528,9 @@ def choose_sigma(
     o estilo fica só tão forte quanto os dados sustentam fora da amostra. 0 = sem estilo."""
     n = len(feat)
     if n < CV_MIN_DECISIONS:
-        return PRIOR_SIGMA_CP
+        # poucos lances para validar: sem estilo (na revisão, com < 120 lances o estilo não ganhava de
+        # "só a força" fora da amostra — eram gostos inventados)
+        return 0.0
     blocks = np.array_split(np.arange(n), folds)
     zero = np.zeros(len(LEARNED_TAGS))
     best_sigma, best_score = 0.0, -math.inf

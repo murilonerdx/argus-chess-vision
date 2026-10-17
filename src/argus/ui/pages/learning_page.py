@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from argus.chess.move_tags import Tag
-from argus.chess.observation import YOU, ObservedProfile, mirror_key
+from argus.chess.observation import CV_MIN_DECISIONS, YOU, ObservedProfile, mirror_key
 from argus.storage.observation_store import ObservationStore, PlayerSummary
 from argus.storage.settings import Settings
 from argus.ui.study_service import StudyService, study_service
@@ -55,6 +55,14 @@ def _bar(value: float, limit: float = 100.0) -> str:
     return (
         ("◀" * n).rjust(10, "·") + "│" + "·" * 10 if value < 0 else "·" * 10 + "│" + ("▶" * n).ljust(10, "·")
     )
+
+
+def _style_caveat(prof: ObservedProfile) -> str:
+    if prof.style_prior > 0:
+        return "."
+    if prof.decisions < CV_MIN_DECISIONS:
+        return f" (poucos lances para avaliar o estilo: a partir de {CV_MIN_DECISIONS})."
+    return " (validação cruzada: sem estilo confiável)."
 
 
 def profile_lines(prof: ObservedProfile) -> dict[str, str]:
@@ -87,8 +95,8 @@ def profile_lines(prof: ObservedProfile) -> dict[str, str]:
         "fit": (
             f"O espelho dá o lance jogado como 1º palpite em {_pct(prof.top1)} das vezes "
             f"(probabilidade média {_pct(prof.mean_p)}); o estilo explica "
-            f"{prof.style_gain:+.3f} nats/lance a mais que só a força"
-            + (" (validação cruzada: sem estilo confiável)." if prof.style_prior <= 0 else ".")
+            f"{prof.style_gain:+.3f} nats/lance a mais que só a força, nos lances estudados"
+            + _style_caveat(prof)
         ),
         "data": f"{prof.games} partida(s) estudada(s), {prof.decisions} lances",
     }
@@ -108,6 +116,7 @@ class LearningPage(QWidget):
         self.service.finished.connect(self._on_finished)
         self.service.failed.connect(self._on_failed)
         self.service.busyChanged.connect(self._on_busy)
+        self.service.imported.connect(self._on_imported)
         self._summaries: list[PlayerSummary] = []
 
         root = QVBoxLayout(self)
@@ -272,8 +281,9 @@ class LearningPage(QWidget):
         s = self._summary(self.current_player())
         has_profile = s is not None and s.profile is not None
         self.play_btn.setEnabled(has_profile)
-        self.refit_btn.setEnabled(s is not None and s.decisions > 0)
-        self.delete_btn.setEnabled(s is not None)
+        idle = not self.service.running  # nada de reajustar/apagar com o estudo rodando
+        self.refit_btn.setEnabled(idle and s is not None and s.decisions > 0)
+        self.delete_btn.setEnabled(idle and s is not None)
         if s is None:
             self.name_lbl.setText("")
             for lbl in self.fields.values():
@@ -319,28 +329,44 @@ class LearningPage(QWidget):
 
     def _on_finished(self, profiles: object) -> None:
         names = [p.player for p in profiles] if isinstance(profiles, list) else []
+        self.refresh()  # antes do texto: o resultado não pode ser sobrescrito pelo resumo da lista
         self.status.setText(
             "Perfis atualizados: " + ", ".join(names)
             if names
             else "Estudo concluído (sem perfis novos ainda)."
         )
-        self.refresh()
 
     def _on_failed(self, msg: str) -> None:
         self.status.setText(f"O estudo falhou: {msg}")
 
     def _on_busy(self, busy: bool) -> None:
         self.stop_btn.setEnabled(busy)
-        self.study_btn.setEnabled(not busy)
+        self.study_btn.setEnabled(not busy and sum(s.pending for s in self._summaries) > 0)
+        self.import_btn.setEnabled(not busy)
         self.progress.setVisible(busy)
+        if busy:
+            self.refit_btn.setEnabled(False)
+            self.delete_btn.setEnabled(False)
+        else:
+            self._show_current()  # reabilita Reajustar/Apagar conforme o jogador escolhido
 
     def import_pgn_text(self, text: str, player: str) -> tuple[int, int]:
+        """Importação síncrona (testes e PGNs pequenos); o diálogo usa ``import_pgn_async``."""
         added, skipped = self.store.import_pgn(text, player)
-        self.status.setText(f"{added} partida(s) de {player} importada(s); {skipped} ignorada(s).")
+        self._on_imported(added, skipped, player)
+        return added, skipped
+
+    def import_pgn_async(self, text: str, player: str) -> bool:
+        started = self.service.import_pgn(text, player)
+        if started:
+            self.status.setText(f"Importando as partidas de {player}…")
+        return started
+
+    def _on_imported(self, added: int, skipped: int, player: str) -> None:
         self.refresh()
+        self.status.setText(f"{added} partida(s) de {player} importada(s); {skipped} ignorada(s).")
         if added and self.settings.extra.get("observe_auto_study", True):
             self.study()
-        return added, skipped
 
     def _import_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -358,8 +384,8 @@ class LearningPage(QWidget):
             self.status.setText("Nenhuma partida com nomes de jogadores (cabeçalhos White/Black) no arquivo.")
             return
         name, ok = QInputDialog.getItem(self, "Quem observar?", "Aprender os lances de:", names, 0, True)
-        if ok and name.strip():
-            self.import_pgn_text(text, name.strip())
+        if ok and name.strip() and not self.import_pgn_async(text, name.strip()):
+            self.status.setText("Espere o estudo em andamento terminar para importar.")
 
     def _play_mirror(self) -> None:
         player = self.current_player()
