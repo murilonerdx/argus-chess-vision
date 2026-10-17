@@ -412,7 +412,9 @@ class SandboxPage(QWidget):
 
     def _game_finished_threadsafe(self, board: chess.Board, agent_color: chess.Color) -> None:
         if self.agent_running:  # só partidas em que o agente jogou entram no placar/aprendizado
-            result, _winner = self.game.outcome()  # inclui derrota por tempo
+            # o fim no tabuleiro recebido vale; sem ele (derrota por tempo), o resultado da partida
+            outcome = board.outcome(claim_draw=True)
+            result = outcome.result() if outcome is not None else self.game.outcome()[0]
             self._finished.append((board, agent_color, result))
 
     def _mix(self) -> MoveMix | None:
