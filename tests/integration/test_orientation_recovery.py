@@ -212,3 +212,86 @@ def test_midgame_start_with_wrong_orientation_is_flipped_by_the_screen(session):
     assert _wait(lambda: ctrl.orientation == Orientation.BLACK_BOTTOM), msgs.msgs[-4:]
     assert ctrl.my_color == chess.BLACK
     assert ctrl.incidents["orientation_flip"] >= 1
+
+
+CASTLING_GAME = (
+    "e4",
+    "e5",
+    "Nf3",
+    "Nc6",
+    "Bc4",
+    "Bc5",
+    "O-O",
+    "Nf6",
+    "d3",
+    "O-O",
+    "Nc3",
+    "d6",
+    "Be3",
+    "Bxe3",
+)
+LONG_CASTLE_GAME = ("d4", "d5", "Nc3", "Nc6", "Bf4", "Bf5", "Qd2", "Qd7", "O-O-O", "O-O-O", "e3", "e6")
+
+
+@pytest.mark.parametrize("orientation", [Orientation.WHITE_BOTTOM, Orientation.BLACK_BOTTOM])
+@pytest.mark.parametrize("game", [CASTLING_GAME, LONG_CASTLE_GAME], ids=["roque-curto", "roque-longo"])
+def test_castling_by_either_side_keeps_the_game(session, orientation, game):
+    screen, ctrl, msgs = session
+    screen.orientation = orientation
+    _start(ctrl, screen, orientation=None, my_color=None, my_color_is_bottom=True)
+    assert _wait(lambda: _tracked(ctrl) == START_PLACEMENT)
+    for i, san in enumerate(game, start=1):
+        with screen.lock:
+            screen.board.push_san(san)
+            expected = screen.board.board_fen()
+        assert _wait(lambda e=expected: _tracked(ctrl) == e), (san, msgs.msgs[-4:])
+        assert len(ctrl.tracker.board.move_stack) == i
+    assert not any("Reancorado" in m or "perdido" in m.lower() for m in msgs.msgs), msgs.msgs
+
+
+def test_castling_animation_king_before_rook(session):
+    """Sites animam o roque: por um instante o rei já está em g8 e a torre ainda em h8."""
+    screen, ctrl, msgs = session
+    _start(ctrl, screen, orientation=None, my_color=None, my_color_is_bottom=True)
+    assert _wait(lambda: _tracked(ctrl) == START_PLACEMENT)
+    for san in CASTLING_GAME[:9]:  # até 5.d3; agora as Pretas rocam
+        with screen.lock:
+            screen.board.push_san(san)
+            expected = screen.board.board_fen()
+        assert _wait(lambda e=expected: _tracked(ctrl) == e), (san, msgs.msgs[-4:])
+    half = screen.board.copy()
+    half.remove_piece_at(chess.E8)
+    half.set_piece_at(chess.G8, chess.Piece(chess.KING, chess.BLACK))  # rei chegou, torre ainda não
+    with screen.lock:
+        real = screen.board
+        screen.board = chess.Board(half.fen())
+    time.sleep(0.5)  # meio do roque fica parado na tela (animação lenta / quadro capturado no meio)
+    with screen.lock:
+        real.push_san("O-O")
+        screen.board = real
+        expected = real.board_fen()
+    assert _wait(lambda: _tracked(ctrl) == expected), msgs.msgs[-4:]
+    assert ctrl.tracker.board.move_stack[-1].uci() == "e8g8"
+    assert not any("Reancorado" in m for m in msgs.msgs), msgs.msgs
+
+
+def test_midgame_start_without_castling_rights_still_follows_castling(session):
+    """Começou no meio da partida e os direitos de roque não foram marcados: o roque continua sendo seguido."""
+    from argus.chess.fen import FenMetadata
+
+    screen, ctrl, msgs = session
+    mid = chess.Board()
+    for san in CASTLING_GAME[:9]:
+        mid.push_san(san)
+    with screen.lock:
+        screen.board = mid.copy()
+    _start(ctrl, screen, orientation=Orientation.WHITE_BOTTOM, my_color=chess.WHITE, my_color_is_bottom=True)
+    assert _wait(lambda: ctrl.tracker.status.name == "UNSYNCED" or _tracked(ctrl) is not None)
+    ctrl.set_initial_position(mid.board_fen(), FenMetadata(turn=chess.BLACK, castling="-", verified=True))
+    assert _wait(lambda: _tracked(ctrl) == mid.board_fen())
+    with screen.lock:
+        screen.board.push_san("O-O")
+        expected = screen.board.board_fen()
+    assert _wait(lambda: _tracked(ctrl) == expected), msgs.msgs[-4:]
+    assert ctrl.tracker.board.move_stack[-1].uci() == "e8g8"
+    assert not any("Reancorado" in m for m in msgs.msgs), msgs.msgs

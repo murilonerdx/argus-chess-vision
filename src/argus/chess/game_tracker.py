@@ -42,6 +42,15 @@ class TrackerEvent:
 _game_counter = itertools.count(1)
 
 
+# (cor, casa de destino do rei no roque) -> casa inicial da torre
+_ROOK_HOME = {
+    (chess.WHITE, chess.G1): chess.H1,
+    (chess.WHITE, chess.C1): chess.A1,
+    (chess.BLACK, chess.G8): chess.H8,
+    (chess.BLACK, chess.C8): chess.A8,
+}
+
+
 @dataclass
 class GameTracker:
     reconciler: LegalReconciler = field(default_factory=LegalReconciler)
@@ -188,6 +197,30 @@ class GameTracker:
                         res,
                         message=f"recuperados {len(path)} meio(s)-lance(s) não vistos: {' '.join(sans)}",
                     )
+            castle = self._castling_on_screen(obs.raw_piece_placement) if obs.reliable else None
+            if castle is not None:
+                done, mv = castle
+                if not done:
+                    # animação do roque: rei (ou torre) já andou e a outra peça ainda não — esperar
+                    if self._status != SyncStatus.LOST:
+                        self._status = SyncStatus.UNCERTAIN
+                    return TrackerEvent(
+                        self._status, self.position(), reconcile=res, message="roque em andamento"
+                    )
+                rook_from = _ROOK_HOME[(self._board.turn, mv.to_square)]
+                self._board.castling_rights |= chess.BB_SQUARES[rook_from]  # a tela prova o direito
+                self._board.castling_rights = self._board.clean_castling_rights()
+                san = self._board.san(mv)
+                self._board.push(mv)
+                self._status = SyncStatus.SYNCED
+                return TrackerEvent(
+                    SyncStatus.SYNCED,
+                    self._snapshot(obs.frame_id, mv),
+                    (san,),
+                    (mv.uci(),),
+                    res,
+                    message=f"roque {san} reconhecido (o direito de roque não estava marcado)",
+                )
             self._status = SyncStatus.LOST
             return TrackerEvent(
                 SyncStatus.LOST,
@@ -195,6 +228,42 @@ class GameTracker:
                 reconcile=res,
                 message="A tela não corresponde a nenhuma sequência legal; ressincronize",
             )
+
+    def _castling_on_screen(self, placement: str) -> tuple[bool, chess.Move] | None:
+        """O que está na tela é um roque de quem joga? ``(True, lance)`` se o roque está completo
+        (mesmo sem o direito marcado: rei e torre nas casas iniciais provam que ele existia),
+        ``(False, lance)`` se só o rei ou só a torre já andou (animação), ``None`` se não é roque."""
+        assert self._board is not None
+        color = self._board.turn
+        rank = 0 if color == chess.WHITE else 7
+        king_from = chess.square(4, rank)
+        if self._board.piece_at(king_from) != chess.Piece(chess.KING, color):
+            return None
+        for king_to, rook_from, rook_to in (
+            (chess.square(6, rank), chess.square(7, rank), chess.square(5, rank)),
+            (chess.square(2, rank), chess.square(0, rank), chess.square(3, rank)),
+        ):
+            if self._board.piece_at(rook_from) != chess.Piece(chess.ROOK, color):
+                continue
+            test = self._board.copy(stack=False)
+            test.castling_rights |= chess.BB_SQUARES[rook_from]
+            test.castling_rights = test.clean_castling_rights()
+            mv = chess.Move(king_from, king_to)
+            if not test.is_castling(mv) or mv not in test.legal_moves:
+                continue
+            after = test.copy(stack=False)
+            after.push(mv)
+            if after.board_fen() == placement:
+                return True, mv
+            shown = chess.Board(None)
+            try:
+                shown.set_board_fen(placement)
+            except ValueError:
+                return None
+            diff = {sq for sq in chess.SQUARES if shown.piece_at(sq) != after.piece_at(sq)}
+            if diff and (diff <= {rook_from, rook_to} or diff <= {king_from, king_to}):
+                return False, mv
+        return None
 
     def reanchor(self, placement: str) -> ChessPosition | None:
         """Último recurso depois de LOST: adota a colocação da tela e DEDUZ os metadados.
