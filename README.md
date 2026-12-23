@@ -1,349 +1,380 @@
 # ARGUS Chess Vision
 
-Agente visual **local-first** para Windows: observa **somente** a região da tela que você
-selecionar, reconstrói o tabuleiro com uma CNN ONNX em CPU, acompanha a partida com
-`python-chess` validando cada transição por lances legais e consulta o **Stockfish** para
-recomendações. A execução automática de lances existe **apenas no Laboratório local** — um
-tabuleiro do próprio aplicativo — e cada lance executado é confirmado visualmente.
+A **local-first** visual agent for Windows: it observes **only** the screen region you select, reconstructs the board using an ONNX CNN on the CPU, tracks the game with `python-chess` by validating every transition against legal moves, and queries **Stockfish** for recommendations. Automatic move execution is available **only in the local Lab** — a board belonging to the application itself — and every executed move is visually confirmed.
 
-> Sem nuvem, sem conta, sem API paga, sem LLM no laço crítico, sem GPU obrigatória.
-> **Não use para obter ajuda em partidas contra humanos.** Ver
+> No cloud, no account, no paid API, no LLM in the critical loop, no mandatory GPU.
+> **Do not use this to get assistance in games against human opponents.** See
 > [docs/security_and_fair_play.md](docs/security_and_fair_play.md).
 
-Estado detalhado (o que foi validado e o que não foi): [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+Detailed status (what has and has not been validated): [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ---
 
-## Instalação no Windows 10/11 (x64)
+## Installation on Windows 10/11 (x64)
 
-Pré-requisito: Git (ou baixe o ZIP do repositório). **Um único comando instala tudo:**
+Prerequisite: Git (or download the repository ZIP). **One command installs everything:**
 
 ```powershell
 git clone https://github.com/murilonerdx/eyedrex.git
 cd eyedrex
-install.cmd          # ou: powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Shortcut
+install.cmd          # or: powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Shortcut
 ```
 
-Depois é só **`run.cmd`** (ou o atalho na Área de Trabalho criado com `-Shortcut`).
+Then simply run **`run.cmd`** (or the Desktop shortcut created with `-Shortcut`).
 
-O instalador baixa **tudo de uma vez** e guarda em `vendor\`:
+The installer downloads **everything at once** and stores it in `vendor\`:
 
-| Item | Destino | Verificação |
+| Item | Destination | Verification |
 |---|---|---|
-| uv 0.11.32 | `vendor\tools\uv\` | SHA256 fixo |
-| Python 3.12 | `vendor\python\` | gerenciado pelo uv |
-| Todas as dependências (`uv.lock`: PySide6, ONNX Runtime, OpenCV, python-chess, MSS, DXcam, testes) | `.venv\` (cache em `vendor\uv-cache\`) | hashes do `uv.lock` |
-| Stockfish 17.1 oficial (testa AVX2 → SSE4.1 → x86-64 e fica com o que roda no seu CPU) | `engines\stockfish.exe` | SHA256 fixo |
-| Capturas de teste do fenshot | `tests\fixtures\external\` | commit fixo + SHA256 |
+| uv 0.11.32 | `vendor\tools\uv\` | Pinned SHA256 |
+| Python 3.12 | `vendor\python\` | Managed by uv |
+| All dependencies (`uv.lock`: PySide6, ONNX Runtime, OpenCV, python-chess, MSS, DXcam, tests) | `.venv\` (cache in `vendor\uv-cache\`) | `uv.lock` hashes |
+| Official Stockfish 17.1 (tests AVX2 → SSE4.1 → x86-64 and keeps the build supported by your CPU) | `engines\stockfish.exe` | Pinned SHA256 |
+| fenshot test captures | `tests\fixtures\external\` | Pinned commit + SHA256 |
 
-* **Rodar de novo não baixa nada** que já esteja em `vendor\` com o hash certo (≈ 2 s).
-* **Sem internet / outro PC:** copie a pasta do projeto inteira (com `vendor\`, ~0,9 GB) e rode
-  `install.cmd -Offline` — reinstala tudo localmente.
-* Opções: `-SkipStockfish`, `-SkipFixtures`, `-WithPackaging` (PyInstaller), `-Shortcut`, `-Offline`,
-  `-WithMaia` (lc0 v0.31.2 oficial + redes Maia 1100/1500/1900, SHA256 fixo; no Linux,
-  `scripts/install.sh --with-maia` compila o lc0 da tag oficial).
-* Linux x86-64: `scripts/install.sh` (mesmas etapas, mesmo cache).
+* Running it again does not download anything already in `vendor\` with a valid hash (≈ 2 s).
+* **No internet / another PC:** copy the entire project folder (including `vendor\`, ~0.9 GB) and run
+  `install.cmd -Offline` — everything is reinstalled locally.
+* Options: `-SkipStockfish`, `-SkipFixtures`, `-WithPackaging` (PyInstaller), `-Shortcut`, `-Offline`,
+  `-WithMaia` (official lc0 v0.31.2 + Maia 1100/1500/1900 networks, pinned SHA256; on Linux,
+  `scripts/install.sh --with-maia` builds lc0 from the official tag).
+* Linux x86-64: `scripts/install.sh` (same steps, same cache).
 
-O Stockfish (GPLv3) é um programa separado, guardado em `engines\` com sua licença. O app procura,
-nesta ordem: caminho configurado na página **Motor** → `ARGUS_STOCKFISH` → `engines\` → `PATH` →
+Stockfish (GPLv3) is a separate program, stored in `engines\` with its license. The app looks for it
+in this order: path configured on the **Engine** page → `ARGUS_STOCKFISH` → `engines\` → `PATH` →
 `Program Files`.
 
-## Executar
+## Running
 
 ```powershell
-run.cmd                         # abre o app (sem janela de console)
-scripts\dev.ps1 -Page sandbox   # abre direto no Laboratório, com console/log
+run.cmd                         # opens the app (without a console window)
+scripts\dev.ps1 -Page sandbox   # opens directly in the Lab, with console/log
 ```
 
-### Fluxo de 60 segundos (laboratório)
+### 60-second workflow (Lab)
 
-1. **Laboratório** (barra lateral) → escolha a cor do agente e o nível do adversário Stockfish.
-2. Em *Observação*, mantenha **"Captura de tela desta região (DXcam/MSS)"** — o agente vai
-   enxergar os pixels reais do tabuleiro na tela — ou use "Renderização interna" em VMs/RDP.
-3. **Ativar agente**. Veja no **Monitor**: preview da captura com a grade, posição reconstruída
-   com confiança por casa, FEN, avaliação/MultiPV, lances, FPS e latências.
-4. O agente joga, cada lance aparece como *"Lance … confirmado na tela em N ms"*.
-5. **PARAR** (botão vermelho sempre visível, **F12**, `Ctrl+Shift+X`, ou o atalho global
-   opcional) interrompe captura, análise e autoplay imediatamente e devolve o tabuleiro a você.
+1. **Lab** (sidebar) → choose the agent's color and the Stockfish opponent's level.
+2. Under *Observation*, keep **"Capture this screen region (DXcam/MSS)"** — the agent will
+   see the actual board pixels on the screen — or use "Internal rendering" in VMs/RDP.
+3. Click **Activate agent**. In the **Monitor**, inspect the capture preview with its grid, the
+   reconstructed position with per-square confidence, FEN, evaluation/MultiPV, moves, FPS, and latencies.
+4. The agent plays; each move appears as *"Move … confirmed on screen in N ms"*.
+5. **STOP** (always-visible red button, **F12**, `Ctrl+Shift+X`, or the optional global
+   shortcut) immediately stops capture, analysis, and autoplay, and returns the board to you.
 
-### Níveis do agente e aprendizado (Laboratório)
+### Agent levels and learning (Lab)
 
-* **Nível do agente** e **Nível do adversário**: *Iniciante*, *Convencional*, *Forte* e
-  *Super inteligente* (sempre o melhor lance). Os níveis sorteiam entre as melhores linhas do
-  Stockfish com teto de perda por lance — perdem e ganham partidas de verdade. O adversário também
-  pode usar o *Skill Level* nativo do Stockfish (0–20).
-* **Aprender com as partidas do laboratório**: cada partida guarda (SQLite local) o resultado de
-  cada lance das aberturas jogadas; nas próximas, entre os lances aceitáveis do nível, o agente
-  prefere os que levaram a vitórias e evita os que perderam. Não vale para o Super inteligente.
-* **Você escolhe**: na vez do agente aparecem os candidatos (com as probabilidades e tipos acima)
-  e ele executa o lance em que você clicar em **Jogar**.
-* **Estilo do agente** (Equilibrado / Agressivo / Posicional) e, em cada candidato, a **chance de o
-  nível sortear** aquele lance.
-* **Desempenho por nível**: placar V/E/D, % de pontos e perda média por lance para cada par de
-  níveis; botão para limpar.
-* Medir os níveis entre si: `uv run python scripts/strength_ladder.py --games 10`
-  (resultado em [docs/benchmarks/strength/ladder.md](docs/benchmarks/strength/ladder.md)).
+* **Agent level** and **Opponent level**: *Beginner*, *Conventional*, *Strong*, and
+  *Super intelligent* (always the best move). The levels randomly choose among Stockfish's best
+  lines, subject to a maximum centipawn-loss limit per move — they win and lose actual games. The
+  opponent can also use Stockfish's native *Skill Level* (0–20).
+* **Learn from Lab games**: each game stores (in local SQLite) the result of each move in the
+  openings played. In future games, among the acceptable moves for that level, the agent prefers
+  moves that led to wins and avoids those that led to losses. This does not apply to Super intelligent.
+* **You choose**: when it is the agent's turn, candidate moves appear (with their probabilities and
+  types above), and the agent executes the move you click **Play** on.
+* **Agent style** (Balanced / Aggressive / Positional) and, for each candidate, the **chance that
+  the level will select** that move.
+* **Performance by level**: W/D/L score, points percentage, and average centipawn loss per move for
+  each pair of levels; includes a clear button.
+* Measure levels against each other: `uv run python scripts/strength_ladder.py --games 10`
+  (results in [docs/benchmarks/strength/ladder.md](docs/benchmarks/strength/ladder.md)).
 
-Só no Laboratório: nada disso joga em telas de outros jogos/sites (ver
+Only in the Lab: none of this plays on screens belonging to other games or websites (see
 [docs/security_and_fair_play.md](docs/security_and_fair_play.md)).
 
-### Jogar, treinar e se divertir
+### Play, train, and have fun
 
-* **Força 0–100** (ou os presets) para o agente e para o adversário, **Maia 1100/1500/1900** (rede
-  que joga como pessoas daquele rating, opcional: `install.cmd -WithMaia`) e **7 personalidades**:
-  Equilibrado, Atacante, Muralha, Gambiteiro, Caótico, Posicional e **Rival** (estuda os SEUS lances e
-  procura as posições onde você costuma errar).
-* **Jogo natural**: erra pouco em lances óbvios (recapturas) e mais em posições complexas, táticas ou
-  com pouco tempo. **Nivelamento automático**: a força se ajusta depois de cada partida para o placar
-  ficar perto de 50%.
-* **Relógio** (1+0, 3+2, 5+0, 10+5) com queda de bandeira; **início com vantagem** (o agente joga sem
-  dama/torre/cavalo) ou **Chess960** (sem roque).
-* **Ao vivo**: narração em português ("Garfo de cavalo!", "Peão passado avançando!"), resumo no fim
-  com precisão de cada lado, momento decisivo e melhor momento; peças animadas e sons (Windows).
-* **Jogar & Treinar**: torneio entre personalidades e Maia com classificação; seu **rating local**
-  com gráfico; **conquistas**; **Táticas & Finais** (cada erro seu no Monitor ou no Laboratório
-  vira um exercício).
-* **Planejador**: **Adivinhe o lance** (3 pontos se for o melhor, 1 se estiver no top 3), **Desafio do
-  plano** (o bot procura onde quebrar o seu plano) e "Humanos ~1500 jogam aqui" (Maia).
+* **Strength 0–100** (or presets) for both the agent and opponent, **Maia 1100/1500/1900** (a network
+  that plays like people at those ratings, optional: `install.cmd -WithMaia`) and **7 personalities**:
+  Balanced, Attacker, Fortress, Gambit Player, Chaotic, Positional, and **Rival** (studies YOUR moves
+  and looks for positions where you tend to make mistakes).
+* **Natural play**: makes few mistakes in obvious moves (recaptures) and more in complex, tactical
+  positions or when low on time. **Automatic leveling**: strength adjusts after each game to keep
+  the score near 50%.
+* **Clock** (1+0, 3+2, 5+0, 10+5) with flag fall; **starting advantage** (the agent plays without a
+  queen/rook/knight) or **Chess960** (no castling).
+* **Live commentary** in Portuguese ("Knight fork!", "Passed pawn advancing!"), endgame summary
+  with each side's accuracy, decisive moment, and best moment; animated pieces and sounds (Windows).
+* **Play & Train**: tournament between personalities and Maia with standings; your **local rating**
+  with a chart; **achievements**; **Tactics & Endgames** (each of your mistakes in the Monitor or Lab
+  becomes an exercise).
+* **Planner**: **Guess the move** (3 points for the best move, 1 if it is in the top 3), **Plan
+  challenge** (the bot looks for a way to break your plan), and "Humans ~1500 play here" (Maia).
 
-Medições: [docs/benchmarks/bots/ladder.md](docs/benchmarks/bots/ladder.md).
+Measurements: [docs/benchmarks/bots/ladder.md](docs/benchmarks/bots/ladder.md).
 
-### Modo treinador: escolha sua cor e receba o lance a cada jogada
+### Coach mode: choose your color and receive the move on every turn
 
-1. **Monitor → "Eu jogo de"**: o padrão **Automático** usa a cor que está embaixo na tela e acompanha
-   quando o tabuleiro inverte numa partida nova; ou escolha Brancas/Pretas. Se o ARGUS perder lances
-   (janela coberta, animação rápida), ele recupera até 4 meios-lances pela legalidade ou se
-   **reancora** na posição da tela.
-2. **Selecionar região**: uma camada transparente cobre cada monitor; arraste sobre o tabuleiro,
-   ajuste pelos *handles*/setas e clique em **✔ Confirmar e iniciar** (ou Enter / duplo clique;
-   `M` = monitor inteiro, `W` = janela sob o cursor no Windows, `Esc`/clique direito cancela).
-   Mantenha a janela do ARGUS **fora** da área do tabuleiro (o app avisa se ela estiver por cima).
-3. A análise **começa sozinha** ao confirmar. A partir daí, em tempo real:
-   * na sua vez: **"SUA VEZ — jogue Cf3 (g1 → f3)"**, seta no tabuleiro, plano dos próximos lances
-     e avaliação do seu ponto de vista;
-   * na vez do adversário: "Vez do adversário — aguardando", com a resposta mais forte dele;
-   * **cada lance** (seu e do adversário) é avaliado: melhor lance · boa · imprecisão · erro ·
-     erro grave, com o melhor lance alternativo; o PGN exportado sai anotado (`?!`, `?`, `??`).
+1. **Monitor → "I play as"**: the default **Automatic** uses the color at the bottom of the screen
+   and follows the board when it flips in a new game; or choose White/Black. If ARGUS misses moves
+   (covered window, fast animation), it recovers up to 4 half-moves by checking legality or
+   **re-anchors** to the position on screen.
+2. **Select region**: a transparent overlay covers each monitor; drag over the board, adjust using
+   the *handles*/arrows, and click **✔ Confirm and start** (or press Enter / double-click;
+   `M` = entire monitor, `W` = window under cursor on Windows, `Esc`/right-click cancels).
+   Keep the ARGUS window **outside** the board area (the app warns you if it overlaps).
+3. Analysis **starts automatically** when you confirm. From then on, in real time:
+   * on your turn: **"YOUR TURN — play Nf3 (g1 → f3)"**, an arrow on the board, a plan for the next
+     moves, and an evaluation from your point of view;
+   * on the opponent's turn: "Opponent's turn — waiting", with their strongest response;
+   * **every move** (yours and the opponent's) is evaluated: best move · good · inaccuracy · mistake ·
+     blunder, with the best alternative move; the exported PGN is annotated (`?!`, `?`, `??`).
 
-**Suas opções de lance** (ao lado da instrução): até 8 candidatos do Stockfish (ajuste em
-"Opções de lance"), cada um com avaliação, **pontuação esperada**, barra de **vitória/empate/derrota**
-do modelo do Stockfish, qualidade, tipos (xeque, captura, sacrifício, ataque ao rei,
-desenvolvimento, roque, peão passado, lance tranquilo…) e o plano. Botões **Melhor lance**,
-**Mais seguro**, **Agressivo** e **Posicional** mostram uma opção de cada tipo; clicar num lance
-troca a seta e o plano — você escolhe e joga.
+**Your move options** (beside the instruction): up to 8 Stockfish candidates (adjust under
+"Move options"), each with evaluation, **expected score**, the Stockfish model's **win/draw/loss**
+bar, quality, types (check, capture, sacrifice, king attack, development, castling, passed pawn,
+quiet move…), and the plan. The **Best move**, **Safest**, **Aggressive**, and **Positional** buttons
+show one option of each type; clicking a move changes the arrow and plan — you choose and play.
 
-* **Setas coloridas**: cada opção tem uma cor (a mesma da lista) e o rótulo com a pontuação
-  esperada; a escolhida fica em destaque ("Setas: só a escolhida" mostra só ela).
-* **Jogadas conhecidas / "jogada encontrada"**: o nome da abertura em andamento (livro do Lichess,
-  3.865 linhas) e a lista de lances desta posição que seguem linhas nomeadas.
-* **Acompanhar a opção escolhida**: vira um plano; o Monitor diz se ele está sendo seguido, se o
-  adversário saiu dele (contra-jogada) ou você saiu, e o gráfico **"O plano ainda vale?"** mostra a
-  avaliação a cada lance contra o valor que o plano prometia.
+* **Colored arrows**: each option has a color (matching the list) and a label with its expected
+  score; the selected option is highlighted ("Arrows: selected only" shows only that one).
+* **Known moves / "move found"**: the name of the opening being played (from the Lichess book,
+  3,865 lines) and the list of moves in this position that follow named lines.
+* **Track the selected option**: it becomes a plan. The Monitor tells you whether it is being
+  followed, whether the opponent deviated from it (a counter-move), or whether you deviated; the
+  **"Is the plan still valid?"** chart shows the evaluation after each move against the value the
+  plan promised.
 
-### Planejador: monte as suas próprias jogadas
+### Planner: build your own moves
 
-Na página **Planejador** (ou "Abrir no Planejador" no Monitor) você move as peças dos dois lados
-e o Stockfish recalcula a cada lance: avalia o seu lance, mostra a melhor resposta e a melhor
-continuação a partir dele, as opções com setas coloridas, as jogadas conhecidas e o gráfico da
-linha. **Jogar a melhor resposta**, **Completar a linha**, ◀ Voltar / Avançar ▶, FEN. **Usar como
-plano no Monitor** faz o Monitor acompanhar essa linha na partida.
+On the **Planner** page (or **Open in Planner** in the Monitor), move pieces for both sides and
+Stockfish recalculates after every move: it evaluates your move, shows the best response and the
+best continuation from it, the options with colored arrows, known moves, and the line chart.
+**Play best response**, **Complete line**, ◀ Back / Forward ▶, FEN. **Use as plan in Monitor**
+makes the Monitor track that line during the game.
 
-"Analisar os dois lados" mostra o melhor lance de quem estiver na vez. Use contra o computador,
-em treino ou análise — em partidas contra pessoas as plataformas proíbem assistência de motor.
-**Adicionar ao repertório** guarda a linha planejada na página Repertório.
+**Analyze both sides** shows the best move for whoever is to move. Use it against the computer,
+for training, or for analysis — platforms prohibit engine assistance in games against people.
+**Add to repertoire** saves the planned line on the Repertoire page.
 
-### Leitura da partida: para onde a partida caminha
+### Game reading: where the game is heading
 
-No Monitor (coluna do Stockfish) e no Planejador, o painel **Leitura da partida** descreve a partida
-em tópicos curtos, por regras explicáveis (sem motor próprio; usa as análises já calculadas):
+In the Monitor (Stockfish column) and Planner, the **Game reading** panel describes the game
+through short, explainable rules (it has no separate engine; it uses analyses already calculated):
 
-* **Rumo** — tendência da avaliação nos últimos lances ("Sua vantagem cresce: +0,3 → +1,4") e para
-  onde leva a linha principal do motor: manobras ("Cavalo g1→f3→d4"), trocas, roques, rupturas e o
-  final resultante ("leva a um final de torres com peão a mais para você").
-* **Estrutura e planos** — abertura (ou "saiu da teoria no lance 9 com …Kh8; a teoria seguia
-  …Na5/…Nb8/…Bb7"), estrutura de peões reconhecida (IQP, peões pendentes, Carlsbad, Maroczy,
-  Siciliana aberta, cadeia da Francesa, Índia do Rei, Stonewall, centro aberto, simétrica), o plano
-  típico de cada lado e se ele **está sendo seguido** ("seguindo (12.b4, 14.b5)", "desviando",
-  "ainda não iniciado"); peões passados, isolados, atrasados, dobrados e ilhas.
-* **Foco** — em que ala cada lado está jogando, avalanche de peões, roques opostos, colunas abertas,
-  casas fortes e rei exposto.
-* **Padrões** e **Lances usados** — fianchetto, ataque de minoria, sacrifício de qualidade, idas e
-  voltas, garfos/cravadas e quantos lances de cada peça, capturas, xeques e quando cada lado rocou.
+* **Direction** — evaluation trend over recent moves ("Your advantage is growing: +0.3 → +1.4")
+  and where the engine's principal variation leads: maneuvers ("Knight g1→f3→d4"), exchanges,
+  castling, pawn breaks, and the resulting endgame ("leads to a rook endgame with an extra pawn for you").
+* **Structure and plans** — opening (or "left theory on move 9 with …Kh8; theory continued
+  …Na5/…Nb8/…Bb7"), recognized pawn structure (IQP, hanging pawns, Carlsbad, Maroczy,
+  Open Sicilian, French chain, King's Indian, Stonewall, open center, symmetrical), each side's
+  typical plan and whether it **is being followed** ("following (12.b4, 14.b5)", "deviating",
+  "not started yet"); passed, isolated, backward, doubled pawns, and pawn islands.
+* **Focus** — which wing each side is playing on, pawn storms, opposite-side castling, open files,
+  strong squares, and exposed king.
+* **Patterns** and **Moves played** — fianchetto, minority attack, exchange sacrifice, piece
+  maneuvers back and forth, forks/pins, and counts of moves by each piece, captures, checks, and
+  when each side castled.
 
-Com "Eu jogo de" definido, o painel fala em "você" e "adversário"; se o acompanhamento começou no
-meio da partida, as contagens dizem "desde o lance N". As regras e os limites estão no
-ADR 0016.
+When **I play as** is set, the panel uses "you" and "opponent"; if tracking began in the middle of
+the game, counts say "since move N". Rules and limits are documented in ADR 0016.
 
-### Armadilhas práticas (Planejador e bot Armadilheiro)
+### Practical traps (Planner and Trapper bot)
 
-O Stockfish supõe sempre a resposta perfeita. Pessoas erram. `argus.chess.traps.practical_chances` faz uma busca expectimax de 2 meios-lances contra um **modelo humano**: Maia 1100/1500/1900, os seus lances ("Você") ou o livro de aberturas. Para cada lance candidato ela calcula:
-- o valor contra a melhor defesa e a esperança contra o modelo;
-- a chance de erro (resposta que perde ≥ 1,5 peão);
-- o erro mais provável e a punição.
+Stockfish always assumes the perfect response. People make mistakes. `argus.chess.traps.practical_chances`
+runs a 2-ply expectimax search against a **human model**: Maia 1100/1500/1900, your moves ("You"),
+or the opening book. For each candidate move, it calculates:
+- the value against the best defense and the expected value against the model;
+- the chance of an error (a response that loses ≥ 1.5 pawns);
+- the most likely error and how to punish it.
 
-Um lance é marcado ★ armadilha quando a chance de erro é ≥ 25%, o ganho esperado é ≥ 0,8 e o lance perde no máximo 0,5 para o melhor do motor.
+A move is marked ★ trap when the error probability is ≥ 25%, the expected gain is ≥ 0.8, and the
+move loses no more than 0.5 compared with the engine's best move.
 
-- **Planejador → "Armadilhas práticas"**: escolha quem responde e quem arma ("Para mim" ou "Do adversário (contra mim)"). O cálculo roda em segundo plano com um Stockfish próprio e mostra frases como "Se ele jogar Nxd5 (45%), você ganha com Nxd5 (+3,5)". Clicar desenha as setas do lance e do erro provável. Mudar de posição cancela o cálculo.
-- **Personalidade Armadilheiro** (adversário do Laboratório e torneios): entre os lances que o nível de força já aceita, prefere os de maior valor prático. Nunca passa do teto de perda do nível.
-- Custo medido: ~3,6 s por posição no Planejador (55 avaliações a 60 ms) e ~0,74 s por lance no Armadilheiro. Detalhes, limitações e medições em `docs/decisions/0012-practical-chances-traps.md`.
-- Nada disso aparece no Monitor (partidas ao vivo).
+- **Planner → "Practical traps"**: choose who responds and who sets the trap ("For me" or
+  "Opponent (against me)"). The calculation runs in the background with its own Stockfish instance
+  and displays messages such as "If they play Nxd5 (45%), you win with Nxd5 (+3.5)". Clicking draws
+  arrows for the move and the likely mistake. Changing the position cancels the calculation.
+- **Trapper personality** (Lab opponent and tournaments): among moves already allowed by the
+  strength level, it prefers those with the highest practical value. It never exceeds the level's
+  centipawn-loss limit.
+- Measured cost: ~3.6 s per position in the Planner (55 evaluations at 60 ms) and ~0.74 s per move
+  for Trapper. Details, limitations, and measurements in `docs/decisions/0012-practical-chances-traps.md`.
+- None of this appears in the Monitor (live games).
 
-### Atalhos, paleta de comandos e "Achar tabuleiro"
+### Shortcuts, command palette, and "Find board"
 
-- **Paleta de comandos (Ctrl+K):** digite parte do nome de qualquer ação ou página (sem acento, fora de ordem não; "nova part" acha "Nova partida no Laboratório"); setas escolhem, Enter executa, Esc fecha.
-- **Atalhos configuráveis:** Configurações → *Atalhos*. Padrões: Ctrl+R região · Ctrl+Shift+F achar tabuleiro · Ctrl+Return iniciar/parar · Ctrl+P pausar · Ctrl+I inverter · Ctrl+L Planejador · Ctrl+N partida no Laboratório · Ctrl+E PGN · Ctrl+Shift+V vigia. Conflitos (inclusive com PARAR F12/Ctrl+Shift+X/Ctrl+. e Ctrl+1..9) são destacados; a mudança vale na hora. "Global" (só Windows) dispara a ação com o ARGUS em segundo plano — sempre uma ação do próprio ARGUS.
-- **Achar tabuleiro (Monitor ou Ctrl+Shift+F):** procura um tabuleiro 8x8 na tela inteira (todos os monitores, ~0,2 s em 1080p) e começa a observar, como se você tivesse selecionado a região. Tabuleiros sob a janela do ARGUS são ignorados.
-- **Modo vigia (opt-in, Monitor):** com o Monitor ocioso, procura a cada 3 s; o mesmo tabuleiro duas vezes seguidas no mesmo lugar → começa a observar. Se você parar, ele espera esse tabuleiro sair da tela; PARAR desliga o vigia. Nenhuma imagem é gravada.
-- **PGN automático:** partidas do Monitor são salvas em `<dados>/pgn/AAAA-MM-DD_HHMMSS.pgn` ao fim da partida ou ao parar (desligável em Configurações).
-- Detalhes, algoritmo e medições: `docs/decisions/0011-binds-command-palette-board-finder.md`.
+- **Command palette (Ctrl+K):** type part of any action or page name (without accents; words must
+  remain in order — "new game" finds "New game in Lab"); use arrows to select, Enter to run, Esc to close.
+- **Configurable shortcuts:** Settings → *Shortcuts*. Defaults: Ctrl+R region · Ctrl+Shift+F find
+  board · Ctrl+Return start/stop · Ctrl+P pause · Ctrl+I flip · Ctrl+L Planner · Ctrl+N Lab game ·
+  Ctrl+E PGN · Ctrl+Shift+V watch mode. Conflicts (including with STOP F12/Ctrl+Shift+X/Ctrl+. and
+  Ctrl+1..9) are highlighted; changes take effect immediately. "Global" (Windows only) triggers the
+  action while ARGUS is in the background — always an action belonging to ARGUS itself.
+- **Find board (Monitor or Ctrl+Shift+F):** searches the entire screen (all monitors, ~0.2 s at
+  1080p) for an 8×8 board and starts observing it, as if you had selected the region. Boards beneath
+  the ARGUS window are ignored.
+- **Watch mode (opt-in, Monitor):** while the Monitor is idle, searches every 3 s; the same board
+  found twice in a row in the same location starts observation. If you stop, it waits for that board
+  to leave the screen; STOP disables watch mode. No images are saved.
+- **Automatic PGN:** Monitor games are saved to `<data>/pgn/YYYY-MM-DD_HHMMSS.pgn` when the game
+  ends or you stop (can be disabled in Settings).
+- Details, algorithm, and measurements: `docs/decisions/0011-binds-command-palette-board-finder.md`.
 
-### Análise automática de partidas e plano de treino
+### Automatic game analysis and training plan
 
-Página **Análise** (logo após *Jogar & Treinar*): importe PGN (arquivo, texto colado ou partidas do histórico local), escolha o jogador (nome dos cabeçalhos ou cor) e o tempo por lance. O Stockfish roda em segundo plano (botão **Parar**) e cada lance recebe avaliação, perda, qualidade, fase e categoria de erro — *mate perdido*, *tática perdida*, *peça pendurada*, *erro de abertura*, *erro de final* ou *imprecisão posicional* (regras em `docs/decisions/0013-automatic-game-analysis.md`).
+The **Analysis** page (right after *Play & Train*): import a PGN (file, pasted text, or games from
+local history), choose the player (header name or color), and set the time per move. Stockfish runs
+in the background (**Stop** button), and each move receives an evaluation, loss, quality, phase,
+and error category — *missed mate*, *missed tactic*, *hanging piece*, *opening error*, *endgame
+error*, or *positional inaccuracy* (rules in `docs/decisions/0013-automatic-game-analysis.md`).
 
-- Resultado: precisão média e tendência, erros graves, tabelas por fase, categoria e abertura e os piores momentos; por partida, gráfico de avaliação, lances coloridos por qualidade e tabuleiro com a seta do melhor lance.
-- **Criar plano de treino**: recomendações com números (fase mais fraca, erro mais frequente, abertura a revisar) e exercícios dos seus erros de ≥ 1,5 peão em *Jogar & Treinar › Táticas & Finais* (dificuldade estimada pela rede Maia, se instalada; senão pela perda — estimativa, não medição).
-- **Exportar relatório**: Markdown ou HTML autocontido.
-- Em código: `argus.analysis.analyze_pgn_file(caminho, StockfishClient(), player_name="Fulano")` e `training_plan(relatorio, ProgressStore())`.
-- Medido nesta máquina: 0,104 s por posição com 0,1 s/lance (5 partidas, 318 posições, 33 s); a mesma análise pelo cache levou 0,41 s.
+- Results: average accuracy and trend, major mistakes, tables by phase, category, and opening, and
+  the worst moments; for each game, an evaluation chart, moves color-coded by quality, and a board
+  with the best-move arrow.
+- **Create training plan**: recommendations with metrics (weakest phase, most frequent error,
+  opening to review) and exercises from your mistakes of ≥ 1.5 pawns in *Play & Train › Tactics &
+  Endgames* (difficulty estimated by the Maia network, if installed; otherwise by centipawn loss —
+  an estimate, not a measurement).
+- **Export report**: self-contained Markdown or HTML.
+- In code: `argus.analysis.analyze_pgn_file(path, StockfishClient(), player_name="Player")` and
+  `training_plan(report, ProgressStore())`.
+- Measured on this machine: 0.104 s per position with 0.1 s/move (5 games, 318 positions, 33 s);
+  the same analysis using the cache took 0.41 s.
 
-### Táticas & Finais (Jogar & Treinar)
+### Tactics & Endgames (Play & Train)
 
-* **Exercícios de vários lances**: você joga, o adversário responde sozinho (~0,4 s) e o próximo lance
-  só entra na solução se também for único. Dica (destaca a peça), filtro por tema (garfo, cravada,
-  mate em N, sacrifício, final de torre…) e por origem (seus erros, Análise, fábrica).
-* **Rating de táticas (Glicko-2)**: "Você (táticas)" sobe ou desce na 1ª tentativa de cada exercício
-  e cada exercício tem rating próprio; os próximos ficam perto do seu nível (±150) e os errados voltam
-  após 1, 3 e 7 dias.
-* **Fábrica de exercícios**: bots do Laboratório (força 35–60) jogam entre si num Stockfish próprio e
-  as táticas viram exercícios; também varre as suas partidas salvas. Cada candidato é conferido com
-  uma análise de 1 s antes de entrar (a análise curta oscila e gerava exercícios sem lance único).
-* **Dificuldade estimada** pela rede Maia 1500 quando instalada, senão por uma heurística calibrada
-  contra ela — nenhuma das duas validada contra pessoas; o rating de cada exercício se ajusta com as
-  tentativas.
-* **Finais**: catálogo (dama × rei, torre × rei, peão × rei ganho e empatado, Lucena, Philidor,
-  bispo + cavalo × rei) ou posições aleatórias por material, contra o Stockfish em força máxima.
-  Decisão e medições: `docs/decisions/0015-tactics-endgames-puzzle-factory.md`.
+* **Multi-move exercises**: you play, the opponent responds automatically (~0.4 s), and the next
+  move is accepted as part of the solution only if it is also forced. Hint (highlights the piece),
+  filter by theme (fork, pin, mate in N, sacrifice, rook endgame…) and by source (your mistakes,
+  Analysis, factory).
+* **Tactics rating (Glicko-2)**: "You (tactics)" goes up or down on the first attempt at each
+  exercise, and each exercise has its own rating; the next exercises stay near your level (±150),
+  while incorrect ones return after 1, 3, and 7 days.
+* **Exercise factory**: Lab bots (strength 35–60) play each other using their own Stockfish instance
+  and the resulting tactics become exercises; it also scans your saved games. Each candidate is
+  checked with a 1 s analysis before being added (short analysis fluctuates and produced exercises
+  without a unique move).
+* **Estimated difficulty** using the Maia 1500 network when installed, otherwise a heuristic
+  calibrated against it — neither has been validated against people; each exercise's rating adjusts
+  based on attempts.
+* **Endgames**: catalog (queen vs. king, rook vs. king, won and drawn pawn vs. king, Lucena,
+  Philidor, bishop + knight vs. king) or random positions by material, against Stockfish at maximum
+  strength. Decision and measurements: `docs/decisions/0015-tactics-endgames-puzzle-factory.md`.
 
-### Repertório de aberturas (repetição espaçada)
+### Opening repertoire (spaced repetition)
 
-A página **Repertório** (Ctrl+7) guarda as suas aberturas de Brancas e de Pretas como uma árvore de
-posições: transposições contam como a mesma posição. Em cada posição sua há um lance preparado; na
-vez do adversário ficam as respostas que você preparou.
+The **Repertoire** page (Ctrl+7) stores your White and Black openings as a tree of positions:
+transpositions count as the same position. Each of your positions has a prepared move; on the
+opponent's turn, the responses you prepared are available.
 
-* **Montar**: jogue no tabuleiro e clique em *Adicionar linha do tabuleiro*, use *Importar PGN…*
-  (com variações), *Gerar a partir de abertura…* (livro + modelo humano para as respostas prováveis +
-  Stockfish para os seus lances) ou **Adicionar ao repertório** no Planejador.
-* **Treinar (R revisões + N novos)**: o ARGUS escolhe a linha vencida, sorteia as respostas do adversário entre
-  as que você preparou (pesos de um modelo humano) e você joga o seu lance. Acerto de primeira vale
-  5, depois de dica 3 e erro 1, no algoritmo SM-2.
-* **Buracos**: respostas humanas comuns (≥ 10%) sem lance seu, ordenadas pela chance de cair nelas,
-  com sugestão do motor.
-* **Estatísticas**: cartões aprendidos, vencidos hoje, novos, retenção em 30 dias e "sanguessugas"
-  (lances esquecidos 4 vezes ou mais). Decisão: `docs/decisions/0014-opening-repertoire-spaced-repetition.md`.
-* **Montar com as suas partidas**: linhas só com o que o ARGUS observou — o seu lance mais jogado em
-  cada posição e as respostas que adversários reais já deram. Adversário do treino: Maia, livro ou
-  **adversários reais (só o observado)**.
+* **Build**: play on the board and click *Add line from board*, use *Import PGN…*
+  (with variations), *Generate from opening…* (book + human model for likely responses +
+  Stockfish for your moves), or **Add to repertoire** in the Planner.
+* **Train (R reviews + N new)**: ARGUS selects the due line, samples the opponent's responses from
+  the ones you prepared (weighted by a human model), and you play your move. A first-try correct
+  answer is worth 5 points, after a hint 3, and an incorrect answer 1, using the SM-2 algorithm.
+* **Gaps**: common human responses (≥ 10%) without one of your moves, sorted by the chance of
+  encountering them, with an engine suggestion.
+* **Statistics**: learned cards, completed today, new, 30-day retention, and "leeches"
+  (moves forgotten 4 times or more). Decision: `docs/decisions/0014-opening-repertoire-spaced-repetition.md`.
+* **Build from your games**: lines using only what ARGUS observed — your most-played move in each
+  position and the responses actual opponents have played. Training opponent: Maia, book, or
+  **real opponents (observed moves only)**.
 
-### Aprendizado por observação: ele aprende vendo você e o adversário jogarem
+### Learning by observation: it learns by watching you and your opponent play
 
-* Ao fim de cada partida no **Monitor** ("Aprender com a partida", ligado por padrão), o ARGUS
-  guarda os lances dos **dois lados**: os seus ("Você") e os do adversário (digite o nome dele no
-  Monitor; vazio = "Adversários"). No **Laboratório**, os seus lances contra os bots. Na página
-  **Aprendizado** dá para **importar PGNs** e escolher quem observar.
-* Em segundo plano, um Stockfish próprio **estuda** cada lance (as opções que havia e a escolhida) e
-  ajusta um **perfil**: força estimada (na escala dos bots), erros por fase, **gostos** (tipos de lance
-  que a pessoa prefere ou evita: xeques, trocas, roque, sacrifícios…) e o **repertório** observado. O
-  ajuste usa o MESMO modelo de escolha dos bots, então o perfil vira um bot; o estilo só aparece
-  a partir de ~120 lances estudados e quando a validação cruzada mostra que ele prevê lances que o
-  perfil não viu.
-* **Espelho**: no Laboratório (e nos torneios), "Espelho: <jogador>" joga como aquela pessoa — repete
-  as aberturas dela e escolhe entre as linhas do motor com a força e os gostos aprendidos. "Jogar
-  contra o espelho" na página Aprendizado põe o espelho no lugar do agente e você joga o outro lado.
-* **Bots usam só o que observaram**: o livro de aberturas dos bots vira o das partidas observadas e o
-  Armadilheiro prevê os SEUS lances observados em vez da rede Maia. No Planejador, "<jogador> (só o
-  observado)" responde nas armadilhas; no Repertório, o treino pode sortear as respostas dos seus
-  adversários reais e **Montar com as suas partidas** cria linhas com o que você realmente joga.
-* Medido com jogadores de parâmetros conhecidos ([docs/benchmarks/observation/](docs/benchmarks/observation/README.md)):
-  força recuperada 40 → 40 (Atacante), 40 → 34 (Muralha), 20 → 18 (Equilibrado) e 65 → 64
-  (Equilibrado com busca de 0,2 s); os gostos do Atacante saíram xeque +22, sacrifício +32, ataque
-  ao rei +26 e garfo +24 cp (verdadeiros: 25, 45, 35, 30). Limites no ADR 0017.
-* Fair play: o espelho do adversário é para treinar no Laboratório (como estudar as partidas dele);
-  nada aprendido aparece no Monitor durante a partida.
+* At the end of each game in the **Monitor** ("Learn from game", enabled by default), ARGUS stores
+  the moves from **both sides**: yours ("You") and the opponent's (enter their name in the Monitor;
+  blank = "Opponents"). In the **Lab**, it stores your moves against bots. On the **Learning** page,
+  you can **import PGNs** and choose whom to observe.
+* In the background, a dedicated Stockfish instance **studies** each move (the available options and
+  the one selected) and adjusts a **profile**: estimated strength (on the bots' scale), mistakes by
+  phase, **preferences** (types of moves the person prefers or avoids: checks, exchanges, castling,
+  sacrifices…), and the observed **repertoire**. The adjustment uses the SAME move-selection model
+  as the bots, so the profile becomes a bot; style only appears after ~120 studied moves and when
+  cross-validation shows it predicts moves not seen by the profile.
+* **Mirror**: in the Lab (and tournaments), "Mirror: <player>" plays like that person — repeats their
+  openings and chooses among engine lines using the learned strength and preferences. **Play against
+  the mirror** on the Learning page puts the mirror in the agent's place, and you play the other side.
+* **Bots use only what they observed**: the bots' opening book becomes the one from observed games,
+  and Trapper predicts YOUR observed moves instead of using the Maia network. In the Planner,
+  "<player> (observed only)" responds in traps; in Repertoire, training can sample responses from
+  your real opponents, and **Build from your games** creates lines from what you actually play.
+* Measured with players whose parameters were known
+  ([docs/benchmarks/observation/](docs/benchmarks/observation/README.md)):
+  recovered strength 40 → 40 (Attacker), 40 → 34 (Fortress), 20 → 18 (Balanced), and 65 → 64
+  (Balanced with a 0.2 s search); Attacker preferences came out as check +22, sacrifice +32,
+  king attack +26, and fork +24 cp (actual values: 25, 45, 35, 30). Limits in ADR 0017.
+* Fair play: the opponent's mirror is for training in the Lab (like studying their games);
+  nothing learned appears in the Monitor during a game.
 
-### Mistura de lances: muito bons + aprendidos + razoáveis
+### Move mixing: very good + learned + reasonable
 
-No Laboratório, **Misturar lances** (agente e adversário Stockfish) faz o bot sortear a cada lance
-a FONTE e depois o lance: **muito bom** (perde ≤ 0,25 para o melhor do motor), **aprendido** (visto
-em partidas observadas — suas e dos adversários — ou que já venceu/empatou no próprio laboratório;
-nunca um erro grave) ou **razoável** (perde 0,25–1,5: é assim que o bot experimenta lances novos; o
-resultado entra na experiência e os que funcionam viram "aprendidos"). Os pesos são seus (padrão
-50/30/20); uma fonte sem lance na posição cede o peso às outras. A narração mostra "[lance
-aprendido]" etc. e o resumo da partida conta quantos lances de cada fonte.
+In the Lab, **Mix moves** (Stockfish agent and opponent) makes the bot randomly choose a SOURCE
+and then a move on every turn: **very good** (loses ≤ 0.25 compared with the engine's best move),
+**learned** (seen in observed games — yours and your opponents' — or that has already won/drawn in
+the Lab itself; never a blunder), or **reasonable** (loses 0.25–1.5: this is how the bot experiments
+with new moves; the result is added to its experience, and successful moves become "learned").
+You set the weights (default 50/30/20); if a source has no move in the position, its weight is
+redistributed among the others. Commentary shows "[learned move]", etc., and the game summary
+counts how many moves came from each source.
 
-Com a mistura ligada, a força vem dos pesos (o pior lance possível é um "razoável"): medido com 0,03 s
-por lance, 50/30/20 fez 96,9% contra Força 75, 65,6% contra Força 85 e 6,2% contra Força 95; 20/20/60 fez
-68,8% contra Força 60 e 15,6% contra Força 75 (16 partidas cada; [ADR 0018](docs/decisions/0018-move-mix.md)).
-Mais "razoáveis" = bot mais fraco. A experiência
-generaliza pela **estrutura de peões** (completa, centro c–f e centro d–e, com pesos menores que a
-posição exata): numa série de 80 partidas os lances "aprendidos" subiram de 2,6% para 8,0% dos lances
-(só com a posição exata ficavam em ~1%), sem perder força. O resumo de cada partida mostra a mistura
-efetiva.
+With mixing enabled, strength comes from the weights (the worst possible move is "reasonable"):
+measured at 0.03 s per move, 50/30/20 scored 96.9% against Strength 75, 65.6% against Strength 85,
+and 6.2% against Strength 95; 20/20/60 scored 68.8% against Strength 60 and 15.6% against
+Strength 75 (16 games each; [ADR 0018](docs/decisions/0018-move-mix.md)).
+More "reasonable" moves = a weaker bot. Experience generalizes by **pawn structure** (complete,
+c–f center, and d–e center, with lower weights than the exact position): in a series of 80 games,
+"learned" moves increased from 2.6% to 8.0% of all moves (with exact positions alone they stayed
+around 1%), without losing strength. Each game summary shows the effective mix.
 
-### Detalhes da observação
+### Observation details
 
-Se a partida não estiver na posição inicial, o app pede lado a jogar, roques e en
-passant — nada disso é inventado a partir da imagem. Orientação é detectada com confiança e pode
-ser invertida no Monitor.
+If the game is not in the starting position, the app asks for side to move, castling rights, and
+en passant — none of these are inferred from the image. Orientation is detected with confidence
+and can be flipped in the Monitor.
 
-Outras entradas: **Abrir imagem** (Estúdio de visão: 64 predições com top-2, correção manual,
-comparação CNN × templates, salvar exemplo opt-in) e **Importar PGN** (replay no laboratório).
+Other inputs: **Open image** (Vision Studio: 64 predictions with top-2, manual correction,
+CNN × template comparison, save example opt-in) and **Import PGN** (replay in the Lab).
 
-## Testes, lint e benchmarks
+## Tests, lint, and benchmarks
 
 ```powershell
 scripts\test.ps1             # ruff + mypy + pytest (offscreen)
-scripts\test.ps1 -Fast       # sem as partidas completas
-scripts\test.ps1 -Fixtures   # também baixa as capturas reais do fenshot (commit fixo + SHA256)
-scripts\benchmark.ps1 -Games 100   # reconhecimento, motor, captura e laço de 100 partidas
-scripts\package.ps1          # build PyInstaller onedir + zip + SHA256SUMS
+scripts\test.ps1 -Fast       # without the full games
+scripts\test.ps1 -Fixtures   # also downloads real fenshot captures (pinned commit + SHA256)
+scripts\benchmark.ps1 -Games 100   # recognition, engine, capture, and 100-game loop
+scripts\package.ps1          # PyInstaller onedir build + zip + SHA256SUMS
 ```
 
-Linux (desenvolvimento/CI): `uv sync && QT_QPA_PLATFORM=offscreen uv run pytest`; o E2E com
-captura de tela real roda com `xvfb-run -a uv run python tests/e2e/gui_sandbox_screen_capture.py`.
+Linux (development/CI): `uv sync && QT_QPA_PLATFORM=offscreen uv run pytest`; the E2E test with
+real screen capture runs using
+`xvfb-run -a uv run python tests/e2e/gui_sandbox_screen_capture.py`.
 
-Resultados medidos: [docs/benchmarks.md](docs/benchmarks.md).
+Measured results: [docs/benchmarks.md](docs/benchmarks.md).
 
-## Como funciona
+## How it works
 
 ```
-região da tela → DXcam/MSS (10–20 FPS, buffer de 2, descarta obsoletos)
- → portão de estabilidade (só reconhece após N frames sem mudança)
- → grade 8×8 (port do detector do fenshot) → 64 tiles → CNN ONNX (1 batch, ~10 ms)
- → detector de oclusão → reconciliação com sucessores legais (python-chess)
- → Stockfish (processo UCI, cancelável, MultiPV) → [laboratório] executor seguro → verificação visual
+screen region → DXcam/MSS (10–20 FPS, 2-frame buffer, drops stale frames)
+ → stability gate (recognizes only after N unchanged frames)
+ → 8×8 grid (fenshot detector port) → 64 tiles → ONNX CNN (1 batch, ~10 ms)
+ → occlusion detector → reconciliation against legal successors (python-chess)
+ → Stockfish (UCI process, cancellable, MultiPV) → [Lab] safe executor → visual verification
 ```
 
-Detalhes: [docs/architecture.md](docs/architecture.md) · decisões em [docs/decisions/](docs/decisions/)
-· auditoria de projetos em [docs/research/open_source_audit.md](docs/research/open_source_audit.md).
+Details: [docs/architecture.md](docs/architecture.md) · decisions in [docs/decisions/](docs/decisions/)
+· project audit: [docs/research/open_source_audit.md](docs/research/open_source_audit.md).
 
-## Estrutura
+## Structure
 
 ```
 src/argus/   app, bootstrap, domain, capture, vision, chess, execution, orchestrator,
              sandbox, observability, storage, ui
 models/      chess-tiles-v2.onnx (fenshot, MIT) + manifest.json (SHA256)
-assets/      peças SVG cburnett
+assets/      cburnett SVG pieces
 tests/       unit, integration, e2e (+ fixtures)
 scripts/     bootstrap/dev/test/benchmark/package (.ps1), fetch_fixtures, sandbox_loop
-docs/        arquitetura, ADRs, auditoria, benchmarks, segurança, treinamento
+docs/        architecture, ADRs, audit, benchmarks, security, training
 ```
 
-Dados locais (preferências, histórico SQLite, logs, gravações opt-in) ficam em
-`%LOCALAPPDATA%\argus\ARGUS Chess Vision` (sobrescreva com `ARGUS_DATA_DIR`).
+Local data (preferences, SQLite history, logs, opt-in recordings) is stored in
+`%LOCALAPPDATA%\argus\ARGUS Chess Vision` (override with `ARGUS_DATA_DIR`).
 
-## Licença
+## License
 
-Código do ARGUS: MIT. Atenção: o app importa **python-chess (GPL-3.0)**, então **binários
-distribuídos** são GPL-3.0; PySide6 é LGPL-3.0; Stockfish é GPL-3.0 e não é embutido. Ver
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Peças: Colin M.L. Burnett (BSD).
+ARGUS code: MIT. Note: the app imports **python-chess (GPL-3.0)**, so **distributed binaries**
+are GPL-3.0; PySide6 is LGPL-3.0; Stockfish is GPL-3.0 and is not bundled. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Pieces: Colin M. L. Burnett (BSD).
